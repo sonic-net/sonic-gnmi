@@ -8,6 +8,7 @@ go_library(
         "netdiag.go",
         "ping.go",
         "system.go",
+        "traceroute.go",
     ],
     importpath = "github.com/sonic-net/sonic-gnmi/pkg/gnoi/system",
     visibility = ["//visibility:public"],
