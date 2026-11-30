@@ -2,7 +2,8 @@
 
 Small Go helpers for tests that host a service over real TLS/gRPC and use an
 isolated Redis process. Extracted from the authentication example in PR #884;
-business test cases and CI integration remain in that separate change.
+a production certificate-authenticated Get example lives in the parent directory.
+CI integration is separate.
 
 ## Components
 
@@ -47,28 +48,11 @@ cleanup callbacks, so the runner must dispose the container on abnormal exit.
 
 ## Verification
 
-### Start with the workflow example
+### Start with the AAA workflow example
 
-[`workflow_test.go`](workflow_test.go) is a small consumer example using only the
-framework's exported API and the standard gRPC health service:
-
-1. Create empty Redis, certificates and the health service in the parent test.
-2. Register the service and start one shared mTLS gRPC server.
-3. Run a maintenance case: write a Redis key, set the service to NOT_SERVING,
-   create a client and check the status through a real RPC.
-4. Close the case's client, explicitly reset service memory, then roll back Redis.
-5. Run a second case against the same server: verify Redis is empty and the RPC
-   returns SERVING. Parent cleanup then stops the server and Redis.
-
-The health service keeps its status in memory; it does not read the Redis key.
-The example deliberately shows both automatic Redis restoration and explicit
-cleanup for state outside Redis. It demonstrates framework composition, not a
-production gNMI test. No CI wiring is needed to run it locally:
-
-```sh
-CGO_ENABLED=0 go test -mod=readonly -tags=e2e -count=1 -timeout=2m -v \
-  ./tests/rpc/testutil -run '^TestRPCWorkflow$'
-```
+[`../auth_test.go`](../auth_test.go) uses these helpers with the original production
+gNMI handler. See the [AAA workflow](../README.md) for its three cases and native
+runtime requirements. It is separate from this CGO-free utility package.
 
 ### Run all framework tests
 
