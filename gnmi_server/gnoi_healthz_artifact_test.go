@@ -31,6 +31,41 @@ type artifactReaderHook struct {
 	readHook func()
 }
 
+type artifactFailingReader struct {
+	io.ReadSeeker
+	seekError error
+	readError error
+}
+
+func (reader artifactFailingReader) Seek(offset int64, whence int) (int64, error) {
+	if reader.seekError != nil {
+		return 0, reader.seekError
+	}
+	return reader.ReadSeeker.Seek(offset, whence)
+}
+
+func (reader artifactFailingReader) Read(buf []byte) (int, error) {
+	if reader.readError != nil {
+		return 0, reader.readError
+	}
+	return reader.ReadSeeker.Read(buf)
+}
+
+func TestHealthzArtifactHeaderReportsFileErrors(t *testing.T) {
+	fileError := errors.New("artifact file error")
+	for name, reader := range map[string]artifactFailingReader{
+		"seek": {ReadSeeker: bytes.NewReader([]byte("artifact")), seekError: fileError},
+		"read": {ReadSeeker: bytes.NewReader([]byte("artifact")), readError: fileError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			header, err := buildHealthzArtifactHeader(context.Background(), "artifact", reader)
+			if header != nil || status.Code(err) != codes.Internal {
+				t.Fatalf("buildHealthzArtifactHeader() = (%v, %v), want Internal", header, err)
+			}
+		})
+	}
+}
+
 func (reader *artifactReaderHook) Read(buf []byte) (int, error) {
 	n, err := reader.ReadSeeker.Read(buf)
 	if reader.readHook != nil {
@@ -507,16 +542,24 @@ func TestHealthzArtifactPropagatesStreamFailure(t *testing.T) {
 	writeArtifactTestFile(t, server.artifactResolver,
 		filepath.Join(server.artifactResolver.dlddDirectory, artifactID), []byte("artifact"))
 	sendErr := errors.New("send failed")
-	stream := &artifactTestStream{send: func(response *healthz.ArtifactResponse) error {
-		if response.GetBytes() != nil {
-			return sendErr
-		}
-		return nil
-	}}
-
-	err := server.Artifact(&healthz.ArtifactRequest{Id: artifactID}, stream)
-	if !errors.Is(err, sendErr) || len(stream.responses) != 2 {
-		t.Fatalf("Artifact() error = %v after %d sends, want data send failure", err, len(stream.responses))
+	for _, frame := range []struct {
+		name   string
+		number int
+	}{{"header", 1}, {"content", 2}, {"trailer", 3}} {
+		t.Run(frame.name, func(t *testing.T) {
+			var sent int
+			stream := &artifactTestStream{send: func(*healthz.ArtifactResponse) error {
+				sent++
+				if sent == frame.number {
+					return sendErr
+				}
+				return nil
+			}}
+			err := server.Artifact(&healthz.ArtifactRequest{Id: artifactID}, stream)
+			if !errors.Is(err, sendErr) || sent != frame.number {
+				t.Fatalf("Artifact() error = %v after %d sends, want failure at %s", err, sent, frame.name)
+			}
+		})
 	}
 }
 
