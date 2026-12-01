@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	types "github.com/openconfig/gnoi/types"
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
@@ -100,9 +102,13 @@ func (*legacyCollectionService) Close() error { return nil }
 
 func (stream *artifactTestStream) Context() context.Context {
 	if stream.ctx == nil {
-		return context.Background()
+		return healthzLocalContext()
 	}
 	return stream.ctx
+}
+
+func healthzLocalContext() context.Context {
+	return peer.NewContext(context.Background(), &peer.Peer{Addr: &net.UnixAddr{Name: "healthz-test", Net: "unix"}})
 }
 
 func (stream *artifactTestStream) Send(response *healthz.ArtifactResponse) error {
@@ -138,7 +144,7 @@ func TestHealthzArtifactAuthenticatesBeforeResolving(t *testing.T) {
 		{Id: "../invalid"},
 		{Id: "healthz-0123456789abcdef0123456789abcdef.tar.gz"},
 	} {
-		stream := &artifactTestStream{}
+		stream := &artifactTestStream{ctx: context.Background()}
 		err := server.Artifact(req, stream)
 		if status.Code(err) != codes.Unauthenticated {
 			t.Errorf("Artifact(%v) code = %v, want %v; err=%v", req, status.Code(err), codes.Unauthenticated, err)
@@ -167,7 +173,7 @@ func TestHealthzArtifactHeaderUsesGenericMimeForLegacyFile(t *testing.T) {
 }
 
 func TestHealthzArtifactHeaderCancelsDuringHashing(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(healthzLocalContext())
 	defer cancel()
 	reads := 0
 	reader := &artifactReaderHook{ReadSeeker: bytes.NewReader(make([]byte, 64*1024)), readHook: func() {
@@ -278,7 +284,7 @@ func TestHealthzArtifactCancelsDuringStreaming(t *testing.T) {
 	artifactID := "healthz-0123456789abcdef0123456789abcdef.tar.gz"
 	writeArtifactTestFile(t, server.artifactResolver,
 		filepath.Join(server.artifactResolver.healthzDirectory, artifactID), make([]byte, 2*ddFileSegSize))
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(healthzLocalContext())
 	defer cancel()
 	stream := &artifactTestStream{ctx: ctx, send: func(response *healthz.ArtifactResponse) error {
 		if _, ok := response.Contents.(*healthz.ArtifactResponse_Bytes); ok {
@@ -405,7 +411,7 @@ func TestWaitForHealthzArtifactRetriesStatusTimeout(t *testing.T) {
 
 func TestWaitForHealthzArtifactHonorsCancellation(t *testing.T) {
 	resolver := newArtifactTestResolver(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(healthzLocalContext())
 	cancel()
 
 	_, err := waitForHealthzArtifact(
@@ -431,7 +437,7 @@ func TestWaitForHealthzArtifactChecksCancellationAfterOpen(t *testing.T) {
 
 func TestWaitForHealthzArtifactCancelsDuringStatusCheck(t *testing.T) {
 	resolver := newArtifactTestResolver(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(healthzLocalContext())
 	defer cancel()
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -468,7 +474,7 @@ func TestHealthzArtifactChecksCancellationBeforeHashing(t *testing.T) {
 	artifactID := "healthz-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.tar.gz"
 	path := writeArtifactTestFile(t, server.artifactResolver,
 		filepath.Join(server.artifactResolver.healthzDirectory, artifactID), []byte("ready"))
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(healthzLocalContext())
 	defer cancel()
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
@@ -506,7 +512,7 @@ func TestHealthzArtifactReturnsPromptNotFoundForMissingReservation(t *testing.T)
 			useCatalogTestService(t, &ssc.FakeClient{
 				HealthzArtifactStatusResponse: `{"state":"MISSING"}`,
 			})
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := context.WithTimeout(healthzLocalContext(), time.Second)
 			defer cancel()
 			stream := &artifactTestStream{ctx: ctx}
 
@@ -525,7 +531,7 @@ func TestHealthzArtifactFailsWhenCompletedArchiveIsNotMounted(t *testing.T) {
 	useCatalogTestService(t, &ssc.FakeClient{
 		HealthzArtifactStatusResponse: `{"state":"COMPLETED"}`,
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(healthzLocalContext(), time.Second)
 	defer cancel()
 	stream := &artifactTestStream{ctx: ctx}
 	err := server.Artifact(&healthz.ArtifactRequest{
@@ -574,10 +580,6 @@ func TestLegacyHealthzCollectionRejectsOpaqueDLDDArtifactID(t *testing.T) {
 	patches.ApplyFunc(ssc.NewDbusClient, func() (ssc.Service, error) {
 		return &legacyCollectionService{artifactID: artifactID}, nil
 	})
-	patches.ApplyFunc(waitForArtifact, func(context.Context, healthzArtifactChecker, string) (string, error) {
-		return healthzArtifactReady, nil
-	})
-
 	if _, err := server.collectDebugData(context.Background(), &types.Path{}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("collectDebugData() code = %v, want InvalidArgument; err=%v", status.Code(err), err)
 	}
@@ -590,15 +592,15 @@ func TestHealthzReadOnlyServerRejectsMutations(t *testing.T) {
 		call func() error
 	}{
 		{name: "legacy collection", call: func() error {
-			_, err := server.Check(context.Background(), &healthz.CheckRequest{Path: healthzDebugPath()})
+			_, err := server.Check(healthzLocalContext(), &healthz.CheckRequest{Path: healthzDebugPath()})
 			return err
 		}},
 		{name: "acknowledge", call: func() error {
-			_, err := server.Acknowledge(context.Background(), &healthz.AcknowledgeRequest{Id: "/tmp/dump/artifact"})
+			_, err := server.Acknowledge(healthzLocalContext(), &healthz.AcknowledgeRequest{Id: "/tmp/dump/artifact"})
 			return err
 		}},
 		{name: "check", call: func() error {
-			_, err := server.Check(context.Background(), &healthz.CheckRequest{})
+			_, err := server.Check(healthzLocalContext(), &healthz.CheckRequest{})
 			return err
 		}},
 	}

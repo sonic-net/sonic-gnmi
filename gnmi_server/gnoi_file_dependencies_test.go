@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
@@ -195,6 +196,32 @@ type fileUnreadPutStream struct{ filepb.File_PutServer }
 func (*fileUnreadPutStream) Context() context.Context { return context.Background() }
 func (*fileUnreadPutStream) Recv() (*filepb.PutRequest, error) {
 	panic("denied Put must not receive client data")
+}
+
+type inboxOpenOnlyStream struct {
+	filepb.File_PutServer
+	ctx      context.Context
+	received bool
+}
+
+func (s *inboxOpenOnlyStream) Context() context.Context { return s.ctx }
+
+func (s *inboxOpenOnlyStream) Recv() (*filepb.PutRequest, error) {
+	if s.received {
+		panic("denied inbox Put read a second frame")
+	}
+	s.received = true
+	return &filepb.PutRequest{Request: &filepb.PutRequest_Open{Open: &filepb.PutRequest_Details{
+		RemoteFile: "/var/lib/sonic/dldd/inbox/dld_rules.yaml",
+	}}}, nil
+}
+
+func TestFileInboxPutRejectsTCPWithoutIdentity(t *testing.T) {
+	server := newFileServer(&Config{EnableNativeWrite: true})
+	stream := &inboxOpenOnlyStream{ctx: peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{}})}
+	if err := server.Put(stream); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("Put() returned %v, want Unauthenticated", err)
+	}
 }
 
 type fileUnsentGetStream struct{ filepb.File_GetServer }

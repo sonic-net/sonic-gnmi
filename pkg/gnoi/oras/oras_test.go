@@ -166,6 +166,9 @@ func TestPickSingleLayer(t *testing.T) {
 	if _, err := pickSingleLayer(mk(2)); err == nil || mustStatus(t, err).Code() != codes.InvalidArgument {
 		t.Errorf("2 layers: %v", err)
 	}
+	if _, err := pickSingleLayer([]byte(`{"layers":[{"size":-1}]}`)); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("negative layer size: %v", err)
+	}
 	if _, err := pickSingleLayer([]byte("not-json")); err == nil || mustStatus(t, err).Code() != codes.Internal {
 		t.Errorf("bad json: %v", err)
 	}
@@ -259,30 +262,6 @@ func TestCountingReader(t *testing.T) {
 	got, err := io.ReadAll(cr)
 	if err != nil || string(got) != " world" || n.Load() != 11 {
 		t.Errorf("rest: got=%q n=%d err=%v", got, n.Load(), err)
-	}
-}
-
-// ---------- copyAndRemove ----------
-
-func TestCopyAndRemove(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "src")
-	dst := filepath.Join(dir, "dst")
-	if err := os.WriteFile(src, []byte("payload"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := copyAndRemove(src, dst); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(src); !os.IsNotExist(err) {
-		t.Errorf("src should be removed, stat err=%v", err)
-	}
-	if b, err := os.ReadFile(dst); err != nil || string(b) != "payload" {
-		t.Errorf("dst contents: %q err=%v", b, err)
-	}
-
-	if err := copyAndRemove(filepath.Join(dir, "nope"), filepath.Join(dir, "dst2")); err == nil {
-		t.Errorf("expected error on missing src")
 	}
 }
 
@@ -709,9 +688,7 @@ func TestHandlePullStartedSendError(t *testing.T) {
 	}
 }
 
-// TestHandlePullMkdirTempError: local_path under /tmp but the parent dir does
-// not exist, so MkdirTemp fails.
-func TestHandlePullMkdirTempError(t *testing.T) {
+func TestHandlePullMissingStagingParent(t *testing.T) {
 	payload := []byte("x")
 	srv := newFakeRegistry(t, payload, false, "", "")
 	dst := filepath.Join(tmpUnderTmp(t), "no-such-dir", "out.bin")
@@ -748,35 +725,40 @@ func TestHandlePullBlobFetchError(t *testing.T) {
 	}
 }
 
-// TestCopyAndRemoveDstError covers the dst-open failure branch of copyAndRemove.
-func TestCopyAndRemoveDstError(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "src")
-	if err := os.WriteFile(src, []byte("x"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	// Make a read-only subdir and aim dst into it.
-	ro := filepath.Join(dir, "ro")
-	if err := os.Mkdir(ro, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(ro, 0700) })
-	if err := copyAndRemove(src, filepath.Join(ro, "dst")); err == nil {
-		t.Errorf("expected dst-open error")
-	}
-}
-
-func TestIsCrossDeviceError(t *testing.T) {
-	if !isCrossDeviceError(syscall.EXDEV) {
-		t.Errorf("bare EXDEV should match")
-	}
-	if !isCrossDeviceError(&os.LinkError{Op: "rename", Old: "a", New: "b", Err: syscall.EXDEV}) {
-		t.Errorf("LinkError-wrapped EXDEV should match")
-	}
-	if isCrossDeviceError(syscall.EPERM) {
-		t.Errorf("non-EXDEV should not match")
-	}
-	if isCrossDeviceError(&os.LinkError{Op: "rename", Old: "a", New: "b", Err: syscall.EACCES}) {
-		t.Errorf("LinkError EACCES should not match")
+func TestHandlePullInvalidLayerKeepsExistingFile(t *testing.T) {
+	const expected = "fixture"
+	layerDigest := digest.FromString(expected)
+	mfBytes, mfDigest := makeManifest(t, []ocispec.Descriptor{{
+		MediaType: "application/octet-stream",
+		Digest:    layerDigest,
+		Size:      int64(len(expected)),
+	}})
+	for name, payload := range map[string]string{
+		"digest mismatch": "invalid",
+		"short content":   "fixtur",
+		"long content":    "fixture!",
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newCustomRegistry(t, mfBytes, mfDigest, layerDigest.String(), func(w http.ResponseWriter, r *http.Request) {
+				w.(http.Flusher).Flush() // Leave body length unknown so the stream verifies its size.
+				io.WriteString(w, payload)
+			})
+			dst := tmpDst(t)
+			const previous = "previous artifact"
+			if err := os.WriteFile(dst, []byte(previous), 0644); err != nil {
+				t.Fatal(err)
+			}
+			req := mkReq(registryHost(t, srv), dst)
+			err := handlePullWithRepo(req, &fakeStream{ctx: context.Background()}, mkRepo(t, req))
+			if status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "fetch layer") {
+				t.Fatalf("Pull returned %v, want layer verification error", err)
+			}
+			if got, err := os.ReadFile(dst); err != nil || string(got) != previous {
+				t.Fatalf("destination = %q, %v, want previous artifact", got, err)
+			}
+			if entries, err := os.ReadDir(filepath.Dir(dst)); err != nil || len(entries) != 1 {
+				t.Fatalf("staging contents = %v, %v, want only destination", entries, err)
+			}
+		})
 	}
 }

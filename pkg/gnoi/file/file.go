@@ -41,8 +41,9 @@ const (
 
 	// This is the only persistent DLDD path writable through gNOI File. The
 	// watcher state and promoted generations alongside it remain daemon-owned.
-	dlddRulesInboxPath = "/var/lib/sonic/dldd/inbox/dld_rules.yaml"
-	dlddRulesInboxMode = 0640
+	dlddRulesInboxPath    = "/var/lib/sonic/dldd/inbox/dld_rules.yaml"
+	dlddRulesInboxMode    = 0640
+	dlddRulesInboxMaxSize = 4 * 1024 * 1024
 )
 
 var (
@@ -226,6 +227,12 @@ func isDLDDRulesInbox(path string) bool {
 //   - PutResponse on success
 //   - Error with appropriate gRPC status code on failure
 func HandlePut(stream gnoi_file_pb.File_PutServer) error {
+	return HandlePutWithInboxAuthorization(stream, nil)
+}
+
+// HandlePutWithInboxAuthorization verifies the caller's write access to the
+// rules inbox before it creates files or consumes contents.
+func HandlePutWithInboxAuthorization(stream gnoi_file_pb.File_PutServer, authorizeInbox func(context.Context) error) error {
 	// Step 0: Check for DPU headers (HandleOnNPU mode from DPU proxy)
 	if md, ok := metadata.FromIncomingContext(stream.Context()); ok {
 		targetType := ""
@@ -261,52 +268,45 @@ func HandlePut(stream gnoi_file_pb.File_PutServer) error {
 	if remotePath == "" {
 		return status.Error(codes.InvalidArgument, "remote_file cannot be empty")
 	}
-	isRulesInbox := isDLDDRulesInbox(remotePath)
-
-	permissions := openMsg.GetPermissions()
-	if permissions == 0 {
-		// Default to 0644 if not specified
-		permissions = 0644
-	}
-	// The rules inbox is consumed by a privileged host service and is the only
-	// persistent DLDD path exposed to gNOI File. Do not let a remote caller make
-	// that file executable or writable by other users.
-	if isRulesInbox {
-		permissions = dlddRulesInboxMode
-	}
-
 	// Step 2: Validate path is in allowed directories
 	if err := fileWritePolicy.Validate(remotePath); err != nil {
 		return status.Errorf(codes.InvalidArgument, "invalid remote_file: %v", err)
 	}
 
-	// Step 3: Container path translation
-	translatedPath := fileHostMapper.Translate(remotePath)
-
-	// Step 4: Create a unique same-directory temporary file for atomic write.
-	// A fixed "<target>.tmp" path lets concurrent Put streams truncate and
-	// interleave one another and can follow an attacker-planted symlink.
-	// Ensure parent dir exists so callers don't need an out-of-band mkdir.
-	// Mirrors the behavior of typical file-upload servers; the alternative
-	// is forcing every gNOI client to pre-create parent dirs via SSH or
-	// another channel, which defeats the purpose of File.Put as a
-	// self-contained upload primitive. Runs after policy validation (Step 2)
-	// and host mapping (Step 3) so no privilege escalation risk
-	// beyond what the existing whitelist already accepts.
-	parentDir := filepath.Dir(translatedPath)
+	isRulesInbox := isDLDDRulesInbox(remotePath)
+	permissions := openMsg.GetPermissions()
+	if permissions == 0 {
+		permissions = 0644
+	}
 	parentMode := os.FileMode(0755)
+	sizeLimit := maxFileSize
 	if isRulesInbox {
+		if authorizeInbox == nil {
+			return status.Error(codes.Unauthenticated, "DLDD inbox Put requires gNOI write authorization")
+		}
+		if err := authorizeInbox(stream.Context()); err != nil {
+			return err
+		}
+		permissions = dlddRulesInboxMode
 		parentMode = 0750
+		sizeLimit = min(sizeLimit, dlddRulesInboxMaxSize)
 	}
-	if err := os.MkdirAll(parentDir, parentMode); err != nil {
-		return status.Errorf(codes.Internal, "failed to create parent dir: %v", err)
+
+	// Pin the parent once for staging, permissions, publication and cleanup.
+	parent, err := hostfs.OpenStagingDir(fileHostMapper, remotePath, parentMode)
+	if errors.Is(err, os.ErrPermission) {
+		return status.Errorf(codes.PermissionDenied, "invalid staging directory: %v", err)
 	}
+	if err != nil {
+		return status.Errorf(codes.Internal, "failed to open staging directory: %v", err)
+	}
+	defer parent.Close()
 	if isRulesInbox {
-		if err := os.Chmod(parentDir, parentMode); err != nil {
+		if err := parent.Chmod(parentMode); err != nil {
 			return status.Errorf(codes.Internal, "failed to secure DLDD inbox directory: %v", err)
 		}
 	}
-	f, err := os.CreateTemp(parentDir, "."+filepath.Base(translatedPath)+"-*.tmp")
+	f, err := parent.CreateTemp()
 	if err != nil {
 		return status.Errorf(codes.Internal, "failed to create temp file: %v", err)
 	}
@@ -318,7 +318,7 @@ func HandlePut(stream gnoi_file_pb.File_PutServer) error {
 				log.Errorf("Failed to close temp file %s: %v", tempPath, closeErr)
 			}
 		}
-		if rmErr := os.Remove(tempPath); rmErr != nil && !os.IsNotExist(rmErr) {
+		if rmErr := parent.Remove(tempPath); rmErr != nil && !os.IsNotExist(rmErr) {
 			log.Errorf("Failed to cleanup temp file %s: %v", tempPath, rmErr)
 		}
 	}()
@@ -344,9 +344,9 @@ func HandlePut(stream gnoi_file_pb.File_PutServer) error {
 					"content chunk exceeds gNOI File.Put maximum of %d bytes", maxPutChunkSize)
 			}
 			chunkSize := int64(len(contents))
-			if chunkSize > maxFileSize-bytesWritten {
+			if chunkSize > sizeLimit-bytesWritten {
 				return status.Errorf(codes.ResourceExhausted,
-					"file exceeds maximum size of %d bytes", maxFileSize)
+					"file exceeds maximum size of %d bytes", sizeLimit)
 			}
 			// Write chunk to file
 			if _, err := f.Write(contents); err != nil {
@@ -390,19 +390,11 @@ func HandlePut(stream gnoi_file_pb.File_PutServer) error {
 	closed = true
 
 	// Step 8: Atomically publish the file, then persist the directory entry.
-	if err := os.Rename(tempPath, translatedPath); err != nil {
+	if err := parent.Publish(tempPath, filepath.Base(filepath.Clean(remotePath))); err != nil {
 		return status.Errorf(codes.Internal, "failed to rename file: %v", err)
 	}
-	directory, err := os.Open(parentDir)
-	if err != nil {
-		return status.Errorf(codes.Internal, "failed to open destination directory for sync: %v", err)
-	}
-	if err := directory.Sync(); err != nil {
-		directory.Close()
+	if err := parent.Sync(); err != nil {
 		return status.Errorf(codes.Internal, "failed to sync destination directory: %v", err)
-	}
-	if err := directory.Close(); err != nil {
-		return status.Errorf(codes.Internal, "failed to close destination directory: %v", err)
 	}
 
 	// Step 9: Send success response
@@ -576,15 +568,12 @@ func HandleFileRemove(ctx context.Context, req *gnoi_file_pb.RemoveRequest) (*gn
 		return nil, status.Errorf(codes.PermissionDenied, "path is not an allowed file location: %v", err)
 	}
 
-	// NEW: map host path to container path if needed.
-	// fileHostMapper will prepend /mnt/host inside the gnmi container
-	// when appropriate, so files created on the DUT in /tmp/ are visible.
-	localPath := remoteFile
-	translatedPath := fileHostMapper.Translate(localPath)
-	log.Infof("HandleFileRemove removing file: remote=%s translated=%s", remoteFile, translatedPath)
-
-	// Attempt remove and map errors to gRPC status codes for testable behavior.
-	if err := os.Remove(translatedPath); err != nil {
+	parent, err := hostfs.OpenStagingDir(fileHostMapper, remoteFile, 0)
+	if err == nil {
+		defer parent.Close()
+		err = parent.Remove(filepath.Base(filepath.Clean(remoteFile)))
+	}
+	if err != nil {
 		log.Errorf("Remove RPC failed: %v", err)
 
 		lower := strings.ToLower(err.Error())

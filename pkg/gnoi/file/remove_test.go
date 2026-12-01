@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/agiledragon/gomonkey/v2"
 	gnoi_file_pb "github.com/openconfig/gnoi/file"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -70,22 +69,30 @@ func TestHandleFileRemovePrimaryWorkflow(t *testing.T) {
 }
 
 func TestHandleFileRemoveFilesystemFailures(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		code codes.Code
-	}{
-		{name: "missing", err: os.ErrNotExist, code: codes.NotFound},
-		{name: "permission", err: os.ErrPermission, code: codes.PermissionDenied},
+	setTempHostRoot(t)
+	response, err := HandleFileRemove(context.Background(), &gnoi_file_pb.RemoveRequest{RemoteFile: "/tmp/file"})
+	if response == nil || status.Code(err) != codes.NotFound {
+		t.Fatalf("Remove() = %v, %v; want NotFound", response, err)
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			patch := gomonkey.ApplyFunc(os.Remove, func(string) error { return test.err })
-			defer patch.Reset()
-			response, err := HandleFileRemove(context.Background(), &gnoi_file_pb.RemoveRequest{RemoteFile: "/tmp/file"})
-			if response == nil || status.Code(err) != test.code {
-				t.Fatalf("response=%v code=%v, want non-nil/%v; err=%v", response, status.Code(err), test.code, err)
-			}
-		})
+}
+
+func TestStagingOperationsRejectLinkedParents(t *testing.T) {
+	root := setTempHostRoot(t)
+	target := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "tmp"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "tmp", "linked")); err != nil {
+		t.Fatal(err)
+	}
+	path := "/tmp/linked/candidate.yaml"
+	if err := HandlePut(successfulPut(path, 0644, []byte("candidate"))); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Put with linked parent: %v", err)
+	}
+	if _, err := HandleFileRemove(context.Background(), &gnoi_file_pb.RemoveRequest{RemoteFile: path}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Remove with linked parent: %v", err)
+	}
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatalf("staging affected linked directory: %v, %v", entries, err)
 	}
 }

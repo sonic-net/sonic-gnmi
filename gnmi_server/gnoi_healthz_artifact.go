@@ -181,7 +181,7 @@ func healthzArtifactState(artifactID string) (string, error) {
 }
 
 func (srv *HealthzServer) Artifact(req *healthz.ArtifactRequest, stream healthz.Healthz_ArtifactServer) error {
-	if _, err := authenticate(srv.config, stream.Context(), "gnoi", false); err != nil {
+	if _, err := authorizeSensitiveGNOI(srv.config, stream.Context(), false); err != nil {
 		log.Errorf("Healthz.Artifact authentication failed: %v", err)
 		return err
 	}

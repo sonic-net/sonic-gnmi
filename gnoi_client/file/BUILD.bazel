@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//tools/bazel:source_files.bzl", "source_files")
 
 go_library(
@@ -9,9 +9,24 @@ go_library(
     deps = [
         "//gnoi_client/config",
         "//gnoi_client/utils",
+        "//internal/hash",
         "@com_github_openconfig_gnoi//file",
         "@com_github_openconfig_gnoi//types",
         "@org_golang_google_grpc//:grpc",
+    ],
+)
+
+go_test(
+    name = "file_test",
+    srcs = ["file_test.go"],
+    embed = [":file"],
+    deps = [
+        "//gnoi_client/config",
+        "@com_github_openconfig_gnoi//file",
+        "@com_github_openconfig_gnoi//types",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//test/bufconn",
     ],
 )
 

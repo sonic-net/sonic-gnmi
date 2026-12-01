@@ -252,7 +252,7 @@ func TestHandlePutDLDDRulesInbox(t *testing.T) {
 	root := setTempHostRoot(t)
 	payload := []byte("schema_version: 0.0.1\nsignatures: []\n")
 	stream := successfulPut(dlddRulesInboxPath, 0777, payload)
-	if err := HandlePut(stream); err != nil {
+	if err := HandlePutWithInboxAuthorization(stream, allowTestInboxPut); err != nil {
 		t.Fatalf("HandlePut: %v", err)
 	}
 	destination := root + dlddRulesInboxPath
@@ -265,6 +265,45 @@ func TestHandlePutDLDDRulesInbox(t *testing.T) {
 	parent := filepath.Dir(destination)
 	if info, err := os.Stat(parent); err != nil || info.Mode().Perm() != 0750 {
 		t.Fatalf("inbox mode = %v, err=%v; want 0750", info, err)
+	}
+}
+
+func allowTestInboxPut(context.Context) error { return nil }
+
+func TestHandlePutDLDDInboxRequiresAuthorization(t *testing.T) {
+	root := setTempHostRoot(t)
+	stream := newMockPutStream()
+	stream.addOpen(dlddRulesInboxPath, 0)
+	if err := HandlePut(stream); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("unauthenticated inbox Put: %v", err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("denied upload altered filesystem: %v, %v", entries, err)
+	}
+}
+
+func TestHandlePutDLDDInboxSizeLimit(t *testing.T) {
+	root := setTempHostRoot(t)
+	chunk := bytes.Repeat([]byte("#"), maxPutChunkSize)
+	chunks := make([][]byte, dlddRulesInboxMaxSize/maxPutChunkSize)
+	for i := range chunks {
+		chunks[i] = chunk
+	}
+	if err := HandlePutWithInboxAuthorization(successfulPut(dlddRulesInboxPath, 0, chunks...), allowTestInboxPut); err != nil {
+		t.Fatalf("inbox Put at limit: %v", err)
+	}
+	oversized := append(chunks, []byte("extra"))
+	if err := HandlePutWithInboxAuthorization(successfulPut(dlddRulesInboxPath, 0, oversized...), allowTestInboxPut); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("oversized inbox Put: %v", err)
+	}
+	destination := root + dlddRulesInboxPath
+	want := bytes.Join(chunks, nil)
+	if got, err := os.ReadFile(destination); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("oversized upload altered previous candidate, size=%d err=%v", len(got), err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(destination)); err != nil || len(entries) != 1 {
+		t.Fatalf("oversized upload left staging entries: %v, %v", entries, err)
 	}
 }
 
@@ -402,7 +441,7 @@ func TestHandlePutConcurrentAtomicReplacement(t *testing.T) {
 		stream := successfulPut(dlddRulesInboxPath, dlddRulesInboxMode, payload)
 		go func() {
 			<-start
-			results <- HandlePut(stream)
+			results <- HandlePutWithInboxAuthorization(stream, allowTestInboxPut)
 		}()
 	}
 	close(start)
@@ -443,7 +482,7 @@ func TestHandlePutDoesNotFollowLegacyTempSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := []byte("schema_version: 0.0.1\n")
-	if err := HandlePut(successfulPut(dlddRulesInboxPath, 0640, payload)); err != nil {
+	if err := HandlePutWithInboxAuthorization(successfulPut(dlddRulesInboxPath, 0640, payload), allowTestInboxPut); err != nil {
 		t.Fatalf("HandlePut: %v", err)
 	}
 	if got, err := os.ReadFile(outside); err != nil || string(got) != "unchanged" {

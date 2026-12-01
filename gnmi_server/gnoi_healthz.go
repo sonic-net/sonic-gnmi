@@ -196,12 +196,10 @@ func (srv *HealthzServer) collectDebugData(ctx context.Context, p *types.Path) (
 		return nil, status.Errorf(codes.Internal, "Host service error: %v", err)
 	}
 	// Wait for artifact file to be ready.
-	result, err := waitForArtifact(ctx, sc, s)
-	if err != nil {
-		log.Errorf("waitForArtifact failed: %v", err)
-		return nil, err
+	// The legacy collector returns only once it has written the archive.
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
 	}
-	log.V(2).Infof("HealthzCheck completed with status %q", result)
 
 	log.V(2).Infof("Healthz host artifact path: %q", s)
 
@@ -228,7 +226,7 @@ func (srv *HealthzServer) collectDebugData(ctx context.Context, p *types.Path) (
 
 // Get implements the corresponding RPC.
 func (srv *HealthzServer) Get(ctx context.Context, req *healthz.GetRequest) (*healthz.GetResponse, error) {
-	_, err := authenticate(srv.config, ctx, "gnoi", false)
+	_, err := authorizeSensitiveGNOI(srv.config, ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +253,7 @@ func (srv *HealthzServer) Get(ctx context.Context, req *healthz.GetRequest) (*he
 
 // Acknowledge implements the corresponding RPC.
 func (srv *HealthzServer) Acknowledge(ctx context.Context, req *healthz.AcknowledgeRequest) (*healthz.AcknowledgeResponse, error) {
-	_, err := authenticate(srv.config, ctx, "gnoi", true)
+	_, err := authorizeSensitiveGNOI(srv.config, ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +283,7 @@ func (srv *HealthzServer) Acknowledge(ctx context.Context, req *healthz.Acknowle
 }
 
 func (srv *HealthzServer) List(ctx context.Context, req *healthz.ListRequest) (*healthz.ListResponse, error) {
-	if _, err := authenticate(srv.config, ctx, "gnoi", false); err != nil {
+	if _, err := authorizeSensitiveGNOI(srv.config, ctx, false); err != nil {
 		return nil, err
 	}
 	component, err := healthzComponentName(req.GetPath())
@@ -320,7 +318,7 @@ func (srv *HealthzServer) List(ctx context.Context, req *healthz.ListRequest) (*
 }
 
 func (srv *HealthzServer) Check(ctx context.Context, req *healthz.CheckRequest) (*healthz.CheckResponse, error) {
-	ctx, err := authenticate(srv.config, ctx, "gnoi", true)
+	ctx, err := authorizeSensitiveGNOI(srv.config, ctx, true)
 	if err != nil {
 		return nil, err
 	}

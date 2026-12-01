@@ -6,17 +6,21 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/openconfig/gnoi/healthz"
 	types "github.com/openconfig/gnoi/types"
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
@@ -113,22 +117,16 @@ func TestHealthzCheckCollectsDebugData(t *testing.T) {
 	artifactID := "/tmp/dump/healthz.tar.gz"
 	content := []byte("healthz diagnostics")
 	writeArtifactTestFile(t, server.artifactResolver, artifactID, content)
-	fakeClient := &ssc.FakeClient{CollectResponse: artifactID}
+	fakeClient := &legacyCollectionService{artifactID: artifactID}
 
 	patches := gomonkey.NewPatches()
 	defer patches.Reset()
 	patches.ApplyFunc(ssc.NewDbusClient, func() (ssc.Service, error) {
 		return fakeClient, nil
 	})
-	patches.ApplyFunc(waitForArtifact, func(_ context.Context, checker healthzArtifactChecker, artifact string) (string, error) {
-		if checker != fakeClient || artifact != artifactID {
-			t.Fatalf("waitForArtifact() received checker %T and artifact %q", checker, artifact)
-		}
-		return healthzArtifactReady, nil
-	})
 
 	path := healthzDebugPath()
-	response, err := server.Check(context.Background(), &healthz.CheckRequest{Path: path})
+	response, err := server.Check(healthzLocalContext(), &healthz.CheckRequest{Path: path})
 	if err != nil {
 		t.Fatalf("Check() failed: %v", err)
 	}
@@ -147,30 +145,45 @@ func TestHealthzCheckCollectsDebugData(t *testing.T) {
 
 func TestHealthzPublicRPCsRequireAuthentication(t *testing.T) {
 	server := newHealthzArtifactTestServer(t)
-	patch := gomonkey.ApplyFuncReturn(authenticate, nil, status.Error(codes.Unauthenticated, "unauthenticated"))
-	defer patch.Reset()
-
-	for name, call := range map[string]func() error{
-		"Get": func() error {
-			_, err := server.Get(context.Background(), &healthz.GetRequest{Path: healthzDebugPath()})
-			return err
-		},
-		"List": func() error {
-			_, err := server.List(context.Background(), &healthz.ListRequest{Path: healthzTestComponentPath()})
-			return err
-		},
-		"Check": func() error {
-			_, err := server.Check(context.Background(), &healthz.CheckRequest{Path: healthzDebugPath()})
-			return err
-		},
-		"Acknowledge": func() error {
-			_, err := server.Acknowledge(context.Background(), &healthz.AcknowledgeRequest{Id: "/tmp/dump/artifact"})
-			return err
-		},
+	tcp := peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{}})
+	withRole := func(role string) context.Context {
+		token := generateJWT("healthz-user", []string{role}, time.Now().Add(time.Minute))
+		return metadata.NewIncomingContext(tcp, metadata.Pairs("access_token", token))
+	}
+	for _, test := range []struct {
+		name string
+		auth AuthTypes
+		ctx  context.Context
+		read codes.Code
+		edit codes.Code
+	}{
+		{"TCP auth off", nil, tcp, codes.Unauthenticated, codes.Unauthenticated},
+		{"TCP no token", AuthTypes{"jwt": true}, tcp, codes.Unauthenticated, codes.Unauthenticated},
+		{"TCP legacy read", AuthTypes{"jwt": true}, withRole("sonic_linux"), codes.InvalidArgument, codes.PermissionDenied},
+		{"TCP explicit denial", AuthTypes{"jwt": true}, withRole("gnoi_noaccess"), codes.PermissionDenied, codes.PermissionDenied},
+		{"TCP read role", AuthTypes{"jwt": true}, withRole("gnoi_readonly"), codes.InvalidArgument, codes.PermissionDenied},
+		{"TCP write role", AuthTypes{"jwt": true}, withRole("gnoi_readwrite"), codes.InvalidArgument, codes.InvalidArgument},
+		{"Unix socket", nil, healthzLocalContext(), codes.InvalidArgument, codes.InvalidArgument},
 	} {
-		if err := call(); status.Code(err) != codes.Unauthenticated {
-			t.Errorf("%s() code = %v, want %v; err=%v", name, status.Code(err), codes.Unauthenticated, err)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			server.config.UserAuth = test.auth
+			server.config.EnableNativeWrite = true
+			_, getErr := server.Get(test.ctx, nil)
+			_, listErr := server.List(test.ctx, nil)
+			artifactErr := server.Artifact(nil, &artifactTestStream{ctx: test.ctx})
+			_, checkErr := server.Check(test.ctx, nil)
+			_, acknowledgeErr := server.Acknowledge(test.ctx, nil)
+			for rpc, err := range map[string]error{"Get": getErr, "List": listErr, "Artifact": artifactErr} {
+				if status.Code(err) != test.read {
+					t.Errorf("%s() code = %v, want %v", rpc, status.Code(err), test.read)
+				}
+			}
+			for rpc, err := range map[string]error{"Check": checkErr, "Acknowledge": acknowledgeErr} {
+				if status.Code(err) != test.edit {
+					t.Errorf("%s() code = %v, want %v", rpc, status.Code(err), test.edit)
+				}
+			}
+		})
 	}
 }
 
@@ -197,7 +210,7 @@ func TestHealthzLegacyGetDoesNotStartCollection(t *testing.T) {
 	defer patch.Reset()
 
 	_, err := server.Get(
-		context.Background(), &healthz.GetRequest{Path: healthzDebugPath()},
+		healthzLocalContext(), &healthz.GetRequest{Path: healthzDebugPath()},
 	)
 	if status.Code(err) != codes.NotFound || dbusCalls != 0 {
 		t.Fatalf("Get() = %v after %d D-Bus calls, want NotFound without collection", err, dbusCalls)
@@ -208,7 +221,7 @@ func TestHealthzCheckRejectsUnsupportedEventID(t *testing.T) {
 	server := newHealthzArtifactTestServer(t)
 	server.config.EnableNativeWrite = true
 
-	_, err := server.Check(context.Background(), &healthz.CheckRequest{
+	_, err := server.Check(healthzLocalContext(), &healthz.CheckRequest{
 		Path: healthzDebugPath(), EventId: "event-123",
 	})
 	if status.Code(err) != codes.Unimplemented {
@@ -229,7 +242,7 @@ func TestHealthzCatalogLifecycle(t *testing.T) {
 	}}}
 	useCatalogTestService(t, service)
 	path := healthzTestComponentPath()
-	ctx := context.Background()
+	ctx := healthzLocalContext()
 
 	got, err := server.Get(ctx, &healthz.GetRequest{Path: path})
 	if err != nil || got.GetComponent() == nil || len(got.GetComponent().GetArtifacts()) != 1 ||
@@ -303,7 +316,7 @@ func TestHealthzParentGetContainsKnownChildWithoutParentAssessment(t *testing.T)
 		}},
 	}}}
 	useCatalogTestService(t, service)
-	response, err := server.Get(context.Background(), &healthz.GetRequest{Path: healthzTestComponentPath()})
+	response, err := server.Get(healthzLocalContext(), &healthz.GetRequest{Path: healthzTestComponentPath()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,27 +339,27 @@ func TestHealthzComponentPathAndMissingEvent(t *testing.T) {
 		{Elem: []*types.PathElem{{Name: "components"}, {Name: "component", Key: map[string]string{"id": "chassis"}}}},
 		{Origin: "vendor", Elem: healthzTestComponentPath().GetElem()},
 	} {
-		if _, err := server.Get(context.Background(), &healthz.GetRequest{Path: path}); status.Code(err) != codes.InvalidArgument {
+		if _, err := server.Get(healthzLocalContext(), &healthz.GetRequest{Path: path}); status.Code(err) != codes.InvalidArgument {
 			t.Errorf("Get(%v) = %v, want InvalidArgument", path, err)
 		}
 	}
-	if _, err := server.Get(context.Background(), &healthz.GetRequest{Path: healthzTestComponentPath()}); status.Code(err) != codes.NotFound {
+	if _, err := server.Get(healthzLocalContext(), &healthz.GetRequest{Path: healthzTestComponentPath()}); status.Code(err) != codes.NotFound {
 		t.Fatalf("Get(missing) = %v, want NotFound", err)
 	}
 	server.config.EnableNativeWrite = true
-	if _, err := server.Acknowledge(context.Background(), &healthz.AcknowledgeRequest{Path: healthzTestComponentPath(), Id: "missing"}); status.Code(err) != codes.NotFound {
+	if _, err := server.Acknowledge(healthzLocalContext(), &healthz.AcknowledgeRequest{Path: healthzTestComponentPath(), Id: "missing"}); status.Code(err) != codes.NotFound {
 		t.Fatalf("Acknowledge(missing) = %v, want NotFound", err)
 	}
 	for _, eventID := range []string{"", "existing"} {
-		_, err := server.Check(context.Background(), &healthz.CheckRequest{Path: healthzTestComponentPath(), EventId: eventID})
+		_, err := server.Check(healthzLocalContext(), &healthz.CheckRequest{Path: healthzTestComponentPath(), EventId: eventID})
 		if status.Code(err) != codes.Unimplemented {
 			t.Errorf("Check(event_id=%q) = %v, want Unimplemented", eventID, err)
 		}
 	}
-	if _, err := server.Check(context.Background(), &healthz.CheckRequest{Path: &types.Path{}, EventId: "existing"}); status.Code(err) != codes.InvalidArgument {
+	if _, err := server.Check(healthzLocalContext(), &healthz.CheckRequest{Path: &types.Path{}, EventId: "existing"}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("Check(malformed path, event_id) = %v, want InvalidArgument", err)
 	}
-	if _, err := server.List(context.Background(), &healthz.ListRequest{Path: healthzTestComponentPath()}); err != nil {
+	if _, err := server.List(healthzLocalContext(), &healthz.ListRequest{Path: healthzTestComponentPath()}); err != nil {
 		t.Fatalf("List(empty) failed: %v", err)
 	}
 }
@@ -355,7 +368,7 @@ func TestHealthzListRejectsNullHostResponse(t *testing.T) {
 	server := newHealthzArtifactTestServer(t)
 	useCatalogTestService(t, &catalogNullListService{&catalogTestService{FakeClient: &ssc.FakeClient{}}})
 
-	response, err := server.List(context.Background(), &healthz.ListRequest{Path: healthzTestComponentPath()})
+	response, err := server.List(healthzLocalContext(), &healthz.ListRequest{Path: healthzTestComponentPath()})
 	if response != nil || status.Code(err) != codes.Internal {
 		t.Fatalf("List(null) = (%+v, %v), want Internal", response, err)
 	}

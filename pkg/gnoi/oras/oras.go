@@ -13,7 +13,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -26,7 +25,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"oras.land/oras-go/v2/content/file"
+	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/errdef"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/auth"
@@ -117,37 +116,25 @@ func handlePullWithRepo(req *oraspb.PullRequest, stream oraspb.Oras_PullServer, 
 		return err
 	}
 
-	// Stage the layer into a temporary directory next to local_path, then
-	// rename into place on success. oras-go's file.Store writes by layer
-	// digest into the staging directory; we then move that file to local_path.
-	//
-	// Translate logical → on-disk path. Inside the gnmi container,
-	// /tmp/foo on the client becomes /mnt/host/tmp/foo here so the file
-	// lands on the host root (which is what every real consumer wants —
-	// e.g. sonic-installer reads from the host's /tmp, not from any
-	// container-private tmpfs).
-	hostPath := hostfs.Translate(req.GetLocalPath())
-	dir := filepath.Dir(hostPath)
-	stagingDir, err := os.MkdirTemp(dir, ".oras-pull-")
+	// Pin the destination parent and stage privately on the same filesystem.
+	mapper := hostfs.Mapper{Mount: hostfs.HostMount, PreserveMapped: true}
+	parent, err := hostfs.OpenStagingDir(mapper, req.GetLocalPath(), 0)
+	if err != nil {
+		return status.Errorf(codes.Internal, "open staging parent: %v", err)
+	}
+	defer parent.Close()
+	staging, err := parent.CreateTempDir()
 	if err != nil {
 		return status.Errorf(codes.Internal, "create staging dir: %v", err)
 	}
-	defer os.RemoveAll(stagingDir)
-
-	fs, err := file.New(stagingDir)
+	defer parent.Remove(staging.Name())
+	defer staging.Close()
+	const stagedName = "blob"
+	staged, err := staging.Create(stagedName, 0666)
 	if err != nil {
-		return status.Errorf(codes.Internal, "init file store: %v", err)
+		return mapRegistryError(err, "create staging file")
 	}
-	defer fs.Close()
-
-	// Subscribe to the layer descriptor so the file store writes a file we
-	// can find afterwards by name. We use the layer digest as the filename.
-	stagingName := layer.Digest.Encoded()
-	annotated := layer
-	if annotated.Annotations == nil {
-		annotated.Annotations = map[string]string{}
-	}
-	annotated.Annotations[ocispec.AnnotationTitle] = stagingName
+	defer staging.Remove(stagedName)
 
 	// Progress tracker. oras-go does not surface progress callbacks for
 	// non-Copy fetches, so we tee the fetch through a tracked reader.
@@ -159,7 +146,8 @@ func handlePullWithRepo(req *oraspb.PullRequest, stream oraspb.Oras_PullServer, 
 		close(progressExited)
 	}()
 
-	fetchErr := fetchLayerWithProgress(ctx, repo, annotated, fs, &transferred)
+	fetchErr := fetchLayerWithProgress(ctx, repo, layer, staged, &transferred)
+	closeErr := staged.Close()
 
 	// Stop the progress goroutine and wait for it to drain before any
 	// further Send on the stream, so the final PullResult can never race
@@ -170,21 +158,11 @@ func handlePullWithRepo(req *oraspb.PullRequest, stream oraspb.Oras_PullServer, 
 	if fetchErr != nil {
 		return mapRegistryError(fetchErr, "fetch layer")
 	}
-
-	// Move the layer file into place. file.Store wrote it as stagingName
-	// inside stagingDir.
-	srcPath := filepath.Join(stagingDir, stagingName)
-	if err := os.Rename(srcPath, hostPath); err != nil {
-		// Only fall back to copy-and-delete for cross-filesystem renames;
-		// every other os.Rename failure (perm, target-is-dir, etc.) is
-		// surfaced as-is so it shows up in logs and the gRPC error.
-		if !isCrossDeviceError(err) {
-			return status.Errorf(codes.Internal, "rename to local_path: %v", err)
-		}
-		log.V(1).Infof("[Oras.Pull] rename %s -> %s: %v; falling back to copy", srcPath, hostPath, err)
-		if err := copyAndRemove(srcPath, hostPath); err != nil {
-			return status.Errorf(codes.Internal, "copy to local_path: %v", err)
-		}
+	if closeErr != nil {
+		return mapRegistryError(closeErr, "close staging file")
+	}
+	if err := parent.PublishFrom(staging, stagedName, filepath.Base(filepath.Clean(req.GetLocalPath()))); err != nil {
+		return status.Errorf(codes.Internal, "rename to local_path: %v", err)
 	}
 
 	return ss.Send(&oraspb.PullResponse{
@@ -198,16 +176,6 @@ func handlePullWithRepo(req *oraspb.PullRequest, stream oraspb.Oras_PullServer, 
 			},
 		},
 	})
-}
-
-// isCrossDeviceError reports whether err is an os.Rename failure caused by
-// src and dst being on different filesystems (EXDEV).
-func isCrossDeviceError(err error) bool {
-	var le *os.LinkError
-	if errors.As(err, &le) {
-		return errors.Is(le.Err, syscall.EXDEV)
-	}
-	return errors.Is(err, syscall.EXDEV)
 }
 
 func validatePullRequest(req *oraspb.PullRequest) error {
@@ -291,20 +259,26 @@ func pickSingleLayer(manifest []byte) (ocispec.Descriptor, error) {
 		return ocispec.Descriptor{}, status.Errorf(codes.InvalidArgument,
 			"PoC supports single-layer artifacts only; manifest has %d layers", len(m.Layers))
 	}
-	return m.Layers[0], nil
+	layer := m.Layers[0]
+	if layer.Size < 0 {
+		return ocispec.Descriptor{}, status.Error(codes.InvalidArgument, "invalid layer size")
+	}
+	return layer, nil
 }
 
-// fetchLayerWithProgress copies a single layer descriptor into the file store
-// while updating the transferred counter.
-func fetchLayerWithProgress(ctx context.Context, src *remote.Repository, layer ocispec.Descriptor, dst *file.Store, transferred *atomic.Uint64) error {
+// fetchLayerWithProgress copies and verifies one layer while tracking progress.
+func fetchLayerWithProgress(ctx context.Context, src *remote.Repository, layer ocispec.Descriptor, dst io.Writer, transferred *atomic.Uint64) error {
 	rc, err := src.Fetch(ctx, layer)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
 
-	tr := &countingReader{r: rc, n: transferred}
-	return dst.Push(ctx, layer, tr)
+	verified := content.NewVerifyReader(&countingReader{r: rc, n: transferred}, layer)
+	if _, err := io.Copy(dst, verified); err != nil {
+		return err
+	}
+	return verified.Verify()
 }
 
 func progressLoop(ctx context.Context, stream *safeStream, transferred *atomic.Uint64, total uint64, done <-chan struct{}) {
@@ -344,31 +318,6 @@ func (c *countingReader) Read(p []byte) (int, error) {
 		c.n.Add(uint64(n))
 	}
 	return n, err
-}
-
-// copyAndRemove is used when os.Rename fails because src and dst are on
-// different filesystems (the staging tmpdir is created next to dst, so this
-// path is unlikely in practice but kept for safety).
-func copyAndRemove(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		os.Remove(dst)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		os.Remove(dst)
-		return err
-	}
-	return os.Remove(src)
 }
 
 // mapRegistryError translates oras-go / network errors into gRPC status codes

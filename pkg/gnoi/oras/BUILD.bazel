@@ -15,7 +15,7 @@ go_library(
         "//proto/gnoi/oras",
         "@com_github_golang_glog//:glog",
         "@com_github_opencontainers_image_spec//specs-go/v1:specs-go",
-        "@land_oras_oras_go_v2//content/file",
+        "@land_oras_oras_go_v2//content",
         "@land_oras_oras_go_v2//errdef",
         "@land_oras_oras_go_v2//registry/remote",
         "@land_oras_oras_go_v2//registry/remote/auth",
