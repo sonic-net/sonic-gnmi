@@ -206,11 +206,12 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 	} else if len(origin) != 0 {
 		return grpc.Errorf(codes.Unimplemented, "Unsupported origin: %s", origin)
 	} else if target == "" {
-		// This and subsequent conditions handle target based path identification
-		// when origin == "". As per the spec it should have been treated as "openconfig".
-		// But we take a deviation and stick to legacy logic for backward compatibility
-		return grpc.Errorf(codes.Unimplemented, "Empty target data not supported")
+		// No origin and no target: per gNMI spec section 2.7.1 an unset origin
+		// defaults to "openconfig", which is also what Get does for this case.
+		dc, err = sdc.NewTranslClient(prefix, paths, ctx, extensions, sdc.TranslWildcardOption{})
 	} else if target == "OTHERS" {
+		// This and subsequent conditions keep the legacy target based path
+		// identification when origin == "" for backward compatibility.
 		dc, err = sdc.NewNonDbClient(paths, prefix)
 		authTarget = "gnmi_others"
 	} else if target == "SHOW" {
