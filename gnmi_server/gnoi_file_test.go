@@ -12,7 +12,6 @@ import (
 	gnoi_file_pb "github.com/openconfig/gnoi/file"
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	gnoifile "github.com/sonic-net/sonic-gnmi/pkg/gnoi/file"
-	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 
 	"github.com/stretchr/testify/assert"
 	"google.golang.org/grpc"
@@ -25,15 +24,7 @@ import (
 
 // === Test Setup Helpers ===
 func createFileServer(t *testing.T, port int) (*grpc.Server, string) {
-	var listener net.Listener
-	var err error
-
-	if port == 0 {
-		// Use dynamic port
-		listener, err = net.Listen("tcp", ":0")
-	} else {
-		listener, err = net.Listen("tcp", fmt.Sprintf(":%d", port))
-	}
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatalf("Failed to listen: %v", err)
 	}
@@ -205,15 +196,6 @@ func TestGnoiFileServer(t *testing.T) {
 	})
 
 	t.Run("Remove_Success", func(t *testing.T) {
-		patches := gomonkey.NewPatches()
-		defer patches.Reset()
-
-		// Patch authenticate to succeed
-		patches.ApplyFuncReturn(authenticate, nil, nil)
-
-		// Patch NewDbusClient to return FakeClient
-		patches.ApplyFuncReturn(ssc.NewDbusClient, &ssc.FakeClient{}, nil)
-
 		// create a real temporary file so Remove has something to delete
 		tmpf, err := os.CreateTemp("", "gnoi-remove-success-*.txt")
 		if err != nil {
@@ -275,20 +257,11 @@ func TestGnoiFileServer(t *testing.T) {
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	})
 
-	t.Run("Remove_Fails_With_OS_Remove_Error", func(t *testing.T) {
-		patches := gomonkey.NewPatches()
-		defer patches.Reset()
-
-		// Patch authenticate to succeed
-		patches.ApplyFuncReturn(authenticate, nil, nil)
-
-		// Make os.Remove return a simulated error so the handler reports it.
-		patches.ApplyFuncReturn(os.Remove, fmt.Errorf("simulated failure"))
-
-		// Patch NewDbusClient to return an erring client if needed by the handler branch later.
-		patches.ApplyFuncReturn(ssc.NewDbusClient, &ssc.FakeClientWithError{}, nil)
-
+	t.Run("Remove_Propagates_Handler_Error", func(t *testing.T) {
 		fs := newFileServer(&Config{})
+		fs.remove = func(context.Context, *gnoi_file_pb.RemoveRequest) (*gnoi_file_pb.RemoveResponse, error) {
+			return nil, status.Error(codes.Internal, "simulated failure")
+		}
 		req := &gnoi_file_pb.RemoveRequest{RemoteFile: "/tmp/bad.txt"}
 		_, err := fs.Remove(context.Background(), req)
 
@@ -332,18 +305,8 @@ func TestGnoiFileServer(t *testing.T) {
 
 	// Test Put function success path (line 143)
 	t.Run("Put_Success", func(t *testing.T) {
-		patches := gomonkey.NewPatches()
-		defer patches.Reset()
-
-		patches.ApplyFuncReturn(authenticate, nil, nil)
-
-		// Mock the gnoifile.HandlePut function to return success
-		patches.ApplyFunc(gnoifile.HandlePut,
-			func(stream gnoi_file_pb.File_PutServer) error {
-				return nil
-			})
-
 		fs := newFileServer(&Config{})
+		fs.put = func(gnoi_file_pb.File_PutServer) error { return nil }
 
 		// Create a mock stream
 		mockStream := &mockPutStream{
