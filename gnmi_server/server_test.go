@@ -7465,14 +7465,13 @@ func init() {
 
 func TestMain(m *testing.M) {
 	defer test_utils.MemLeakCheck()
-	// Keep journal and host-artifact writes inside this suite's private tree.
+	// Keep journal writes inside this suite's private tree.
 	root, err := os.MkdirTemp("", "gnmi-suite-")
 	if err != nil {
 		panic(err)
 	}
 	defer os.RemoveAll(root)
 	hostVarLogPath = filepath.Join(root, "log")
-	healthzHostRoot = filepath.Join(root, "host")
 	if err := os.MkdirAll(hostVarLogPath, 0755); err != nil {
 		panic(err)
 	}
