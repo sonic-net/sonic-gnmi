@@ -244,6 +244,36 @@ stages:
         set -euo pipefail
         cd sonic-gnmi
         make all
+      displayName: "Build native test dependencies"
+
+    - bash: |
+        set -euo pipefail
+        sudo -H env -i HOME=/root PATH="$PATH" GOTOOLCHAIN=local \
+          BUILD_SOURCEVERSION="$(Build.SourceVersion)" BUILD_SOURCEBRANCH="$(Build.SourceBranch)" \
+          BUILD_BUILDID="$(Build.BuildId)" bash tests/rpc/run.sh
+      workingDirectory: $(System.DefaultWorkingDirectory)/sonic-gnmi
+      displayName: 'Run RPC framework and certificate AAA tests'
+      timeoutInMinutes: 10
+
+    - task: PublishTestResults@2
+      displayName: 'Publish RPC automation results'
+      condition: always()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: '$(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/rpc/*.xml'
+        failTaskOnFailedTests: true
+        failTaskOnMissingResultsFile: true
+        publishRunAttachments: true
+        testRunTitle: 'RPC framework and certificate AAA'
+
+    - publish: $(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/rpc
+      artifact: rpc-tests
+      displayName: 'Archive RPC source, results and cleanup evidence'
+      condition: always()
+
+    - bash: |
+        set -euo pipefail
+        cd sonic-gnmi
         $(UNIT_TEST_FLAG) make test-integration
       displayName: "Run integration tests"
 

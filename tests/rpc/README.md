@@ -51,4 +51,29 @@ The [framework self-tests](testutil/README.md) remain runnable with CGO disabled
 
 This is real RPC authentication/authorization coverage, not the complete AAA
 suite: accounting/audit records, password/JWT, CRL and packaged telemetry startup
-are not exercised. This example adds no CI configuration or automatic test entry.
+are not exercised.
+
+## CI automation
+
+The existing Azure `Integration tests` job runs `bash tests/rpc/run.sh` after
+`make all`, before the broader integration suite. It reuses that job's native
+dependencies and disposable container rather than creating another pipeline.
+
+The runner executes all framework tests with CGO disabled and all RPC consumer
+tests with CGO enabled. Each package has its own process. It requires the readonly,
+noaccess and unmapped cases to pass, rejects missing/failed/skipped tests, and
+checks the case rollback and group cleanup markers. Missing JUnit results fail CI.
+
+JUnit is published under `RPC framework and certificate AAA`. The `rpc-tests`
+artifact contains raw Go events, test logs, exit status, a verified summary and
+source revision/hashes. `source.txt` binds the checkout to `Build.SourceVersion`;
+its module hashes describe the actual native build inputs after preparation.
+To run the same automation locally in a prepared disposable container:
+
+```sh
+bash tests/rpc/run.sh
+```
+
+The runner requires a fresh `test-results/rpc` directory so old results cannot be
+mistaken for this execution. Test failures fail the job; logs are published even
+on failure. Native import diagnostics remain visible in the raw logs.
