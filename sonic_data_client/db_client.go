@@ -1414,7 +1414,7 @@ func dbFieldSubscribe(c *DbClient, gnmiPath *gnmipb.Path, onChange bool, interva
 
 	// Read the initial value and signal sync after sending it
 	val, readErr := readVal()
-	exists := readErr == nil
+	missing := readErr == redis.Nil
 	err := sendVal(val)
 	if err != nil {
 		putFatalMsg(c.q, err.Error())
@@ -1432,16 +1432,16 @@ func dbFieldSubscribe(c *DbClient, gnmiPath *gnmipb.Path, onChange bool, interva
 		case <-intervalTicker:
 			newVal, readErr := readVal()
 
-			if onChange == false || newVal != val || (readErr == nil && !exists) {
+			if onChange == false || newVal != val || (readErr == nil && missing) {
 				if err = sendVal(newVal); err != nil {
 					log.V(1).Infof("Queue error:  %v", err)
 					return
 				}
 				val = newVal
 			}
-			// A read failure does not establish field presence or absence.
+			// Keep the last known absence across read failures.
 			if readErr == nil || readErr == redis.Nil {
-				exists = readErr == nil
+				missing = readErr == redis.Nil
 			}
 		}
 		intervalTicker = GetIntervalTicker()(interval)

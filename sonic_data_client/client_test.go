@@ -1774,13 +1774,14 @@ func TestProbePathElements(t *testing.T) {
 
 func TestDbClientOnChangeFieldCreation(t *testing.T) {
 	for _, tc := range []struct {
-		name, tableKey, value string
-		existing              bool
+		name, tableKey, value      string
+		existing, initialReadError bool
 	}{
 		{name: "keyed_hash", tableKey: "Ethernet0", value: "value1"},
 		{name: "bare_hash", value: "value1"},
 		{name: "empty_value", tableKey: "Ethernet0"},
 		{name: "existing_field", tableKey: "Ethernet0", value: "value1", existing: true},
+		{name: "initial_read_error", tableKey: "Ethernet0", existing: true, initialReadError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer saveAndResetTarget2RedisDb()()
@@ -1804,7 +1805,11 @@ func TestDbClientOnChangeFieldCreation(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.existing {
-				if err := rc.HSet(context.Background(), key, "new_field", "initial").Err(); err != nil {
+				initial := "initial"
+				if tc.initialReadError {
+					initial = ""
+				}
+				if err := rc.HSet(context.Background(), key, "new_field", initial).Err(); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1814,9 +1819,19 @@ func TestDbClientOnChangeFieldCreation(t *testing.T) {
 				t.Fatal(err)
 			}
 			ticks := make(chan time.Time, 1)
+			reads := make(chan struct{}, 1)
 			originalTicker := GetIntervalTicker()
-			SetIntervalTicker(func(time.Duration) <-chan time.Time { return ticks })
+			SetIntervalTicker(func(time.Duration) <-chan time.Time {
+				select {
+				case reads <- struct{}{}:
+				default:
+				}
+				return ticks
+			})
 			defer SetIntervalTicker(originalTicker)
+			if tc.initialReadError {
+				mr.SetError("ERR initial read failure")
+			}
 
 			q := queue.NewPriorityQueue(1, false)
 			stop := make(chan struct{})
@@ -1857,7 +1872,17 @@ func TestDbClientOnChangeFieldCreation(t *testing.T) {
 					}
 				}
 			}
+			waitForRead := func() {
+				t.Helper()
+				select {
+				case <-reads:
+				case <-time.After(5 * time.Second):
+					t.Fatal("field poller did not finish its read")
+				}
+			}
 			waitFor("subscription sync", func(v Value) bool { return v.GetSyncResponse() })
+			waitForRead()
+			mr.SetError("")
 			// Discard the initial snapshot before testing creation of an empty value.
 			for !q.Empty() {
 				if _, err := q.Get(1); err != nil {
@@ -1869,6 +1894,13 @@ func TestDbClientOnChangeFieldCreation(t *testing.T) {
 					t.Fatal(err)
 				}
 				ticks <- time.Now()
+				waitForRead()
+				if tc.initialReadError && value == tc.value {
+					if !q.Empty() {
+						t.Fatal("initial read error recovery generated an empty update")
+					}
+					continue
+				}
 				waitFor(fmt.Sprintf("field update %q", value), func(v Value) bool {
 					if v.GetVal() == nil {
 						return false
