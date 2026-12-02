@@ -1,7 +1,7 @@
 package main
 
 /*
-#cgo LDFLAGS: -ldl
+// dlopen and dlsym are in glibc's libc since 2.34, so no -ldl is needed.
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
