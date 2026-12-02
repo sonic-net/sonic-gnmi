@@ -855,9 +855,9 @@ func parsePath(prefix, path *gnmipb.Path, pathG2S *map[*gnmipb.Path][]tablePath)
 	return nil
 }
 
-// probePathElements uses Redis Exists/HExists to disambiguate whether a path element
+// probePathElements uses Redis Exists/HLen to disambiguate whether a path element
 // is a table key or a field name. For 3-element paths (DB/TABLE/X): if TABLE|X exists
-// as a key it's a key; else if X is a field in TABLE it's a field; else default to key
+// as a key it's a key; else if TABLE is a hash, X is a field even if absent; else default to key
 // (allows subscribing to paths that don't exist yet per gNMI spec). Same logic for
 // 4-element paths with composite keys.
 func probePathElements(pathG2S *map[*gnmipb.Path][]tablePath) error {
@@ -883,14 +883,13 @@ func probePathElements(pathG2S *map[*gnmipb.Path][]tablePath) error {
 				if n == 1 {
 					continue // Composite key exists, classification is correct
 				}
-				// Composite key doesn't exist — check if the second part is a field
 				parts := strings.SplitN(tblPath.tableKey, tblPath.delimitor, 2)
 				singleKey := tblPath.tableName + tblPath.delimitor + parts[0]
-				fieldExists, ferr := redisDb.HExists(context.Background(), singleKey, parts[1]).Result()
+				fieldCount, ferr := redisDb.HLen(context.Background(), singleKey).Result()
 				if ferr != nil {
-					return fmt.Errorf("redis HExists op failed for %v field %v", singleKey, parts[1])
+					return fmt.Errorf("redis HLen op failed for %v", singleKey)
 				}
-				if fieldExists {
+				if fieldCount > 0 {
 					tblPaths[i].tableKey = parts[0]
 					tblPaths[i].field = parts[1]
 				}
@@ -905,12 +904,11 @@ func probePathElements(pathG2S *map[*gnmipb.Path][]tablePath) error {
 				if keyExists == 1 {
 					continue // Key exists, classification is correct
 				}
-				// Key doesn't exist — check if it's a field name
-				fieldExists, err := redisDb.HExists(context.Background(), tblPath.tableName, tblPath.tableKey).Result()
+				fieldCount, err := redisDb.HLen(context.Background(), tblPath.tableName).Result()
 				if err != nil {
-					return fmt.Errorf("redis HExists op failed for %v", tblPath.tableName)
+					return fmt.Errorf("redis HLen op failed for %v", tblPath.tableName)
 				}
-				if fieldExists {
+				if fieldCount > 0 {
 					tblPaths[i].field = tblPath.tableKey
 					tblPaths[i].tableKey = ""
 				}
@@ -1381,7 +1379,7 @@ func dbFieldSubscribe(c *DbClient, gnmiPath *gnmipb.Path, onChange bool, interva
 		key = tblPath.tableName
 	}
 
-	readVal := func() string {
+	readVal := func() (string, error) {
 		newVal, err := redisDb.HGet(context.Background(), key, tblPath.field).Result()
 		if err == redis.Nil {
 			log.V(2).Infof("%v doesn't exist with key %v in db", tblPath.field, key)
@@ -1391,7 +1389,7 @@ func dbFieldSubscribe(c *DbClient, gnmiPath *gnmipb.Path, onChange bool, interva
 			newVal = ""
 		}
 
-		return newVal
+		return newVal, err
 	}
 
 	sendVal := func(newVal string) error {
@@ -1415,7 +1413,8 @@ func dbFieldSubscribe(c *DbClient, gnmiPath *gnmipb.Path, onChange bool, interva
 	}
 
 	// Read the initial value and signal sync after sending it
-	val := readVal()
+	val, readErr := readVal()
+	exists := readErr == nil
 	err := sendVal(val)
 	if err != nil {
 		putFatalMsg(c.q, err.Error())
@@ -1431,14 +1430,18 @@ func dbFieldSubscribe(c *DbClient, gnmiPath *gnmipb.Path, onChange bool, interva
 			log.V(1).Infof("Stopping dbFieldSubscribe routine for Client %s ", c)
 			return
 		case <-intervalTicker:
-			newVal := readVal()
+			newVal, readErr := readVal()
 
-			if onChange == false || newVal != val {
+			if onChange == false || newVal != val || (readErr == nil && !exists) {
 				if err = sendVal(newVal); err != nil {
 					log.V(1).Infof("Queue error:  %v", err)
 					return
 				}
 				val = newVal
+			}
+			// A read failure does not establish field presence or absence.
+			if readErr == nil || readErr == redis.Nil {
+				exists = readErr == nil
 			}
 		}
 		intervalTicker = GetIntervalTicker()(interval)
