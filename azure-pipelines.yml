@@ -235,6 +235,19 @@ stages:
       image: sonicdev-microsoft.azurecr.io:443/sonic-slave-trixie:$(BUILD_BRANCH)
 
     steps:
+    # Older RPC runs created these generated directories under sudo. Repair only
+    # their ownership before checkout on reused agents; new runs stay unprivileged.
+    - bash: |
+        set -euo pipefail
+        for path in "$(System.DefaultWorkingDirectory)/sonic-gnmi/build/test" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/rpc"; do
+          if [[ -d "$path" && ! -L "$path" ]]; then
+            sudo chown -hR "$(id -u):$(id -g)" "$path"
+          fi
+        done
+      workingDirectory: $(Agent.TempDirectory)
+      displayName: 'Restore ownership of prior RPC-generated files'
+
     - template: .azure/templates/setup-test-env.yml
       parameters:
         buildBranch: $(BUILD_BRANCH)
