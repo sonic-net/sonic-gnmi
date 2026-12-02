@@ -74,6 +74,11 @@ To run the same automation locally in a prepared disposable container:
 bash tests/rpc/run.sh
 ```
 
+Run `make build/test/env.txt` as the checkout owner before invoking the runner.
+The RPC tests need no root privileges: the runner and environment preparation run
+as that same user, preserving shared build-directory ownership for the subsequent
+integration suite.
+
 The runner requires a fresh `test-results/rpc` directory so old results cannot be
 mistaken for this execution. Test failures fail the job; logs are published even
 on failure. Native import diagnostics remain visible in the raw logs.

@@ -22,8 +22,9 @@ source_sha=$(git -c safe.directory="$repo" rev-parse HEAD)
 } > "$results/source.txt"
 reporter="$repo/build/tools/bin/gotestsum-v1.13.0"
 CGO_ENABLED=0 make "$reporter" > "$results/reporter.log" 2>&1
-env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory \
-    GIT_CONFIG_VALUE_0="$(realpath ../sonic-mgmt-common)" tools/test/env.sh > "$results/native-env.txt"
+# Reuse the checkout owner's environment instead of regenerating shared files.
+test -s build/test/env.txt
+cp build/test/env.txt "$results/native-env.txt"
 export YANG_MODELS_PATH="$repo/build/test/yangs"
 export CVL_SCHEMA_PATH="$repo/../sonic-mgmt-common/build/cvl/schema"
 export CVL_CFG_FILE="$repo/build/test/cvl_cfg.json"

@@ -248,7 +248,8 @@ stages:
 
     - bash: |
         set -euo pipefail
-        sudo -H env -i HOME=/root PATH="$PATH" GOTOOLCHAIN=local \
+        make build/test/env.txt
+        env GOENV=off GOTOOLCHAIN=local \
           BUILD_SOURCEVERSION="$(Build.SourceVersion)" BUILD_SOURCEBRANCH="$(Build.SourceBranch)" \
           BUILD_BUILDID="$(Build.BuildId)" bash tests/rpc/run.sh
       workingDirectory: $(System.DefaultWorkingDirectory)/sonic-gnmi
