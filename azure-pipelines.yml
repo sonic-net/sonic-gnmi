@@ -240,7 +240,13 @@ stages:
     - bash: |
         set -euo pipefail
         for path in "$(System.DefaultWorkingDirectory)/sonic-gnmi/build/test" \
-                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/rpc"; do
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/rpc" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/.pytest_cache" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/tests/integration/__pycache__" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/tests/rpc/__pycache__" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/tools/ci/__pycache__" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/tools/test/__pycache__" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/testdata/mtls/crls/crl_flush"; do
           if [[ -d "$path" && ! -L "$path" ]]; then
             sudo chown -hR "$(id -u):$(id -g)" "$path"
           fi
