@@ -568,18 +568,19 @@ class TestGNMIConfigDb:
         assert ret == 0, 'Fail to subscribe: ' + msg
         assert msg.count("bgp_asn") >= cnt+1, 'Invalid result: ' + msg
 
-    def test_gnmi_stream_onchange_03(self):
+    @pytest.mark.parametrize("timestamp", [False, True])
+    def test_gnmi_stream_onchange_03(self, timestamp):
         # Init bgp_asn
         cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn 65100'
         run_cmd(cmd)
 
         result_queue = queue.Queue()
         cnt = 3
+        path = "/CONFIG_DB/localhost/DEVICE_METADATA/localhost/bgp_asn"
 
         def worker():
             # Subscribe table field
-            path = "/CONFIG_DB/localhost/DEVICE_METADATA/localhost/bgp_asn"
-            ret, msg = gnmi_subscribe_stream_onchange(path, cnt+1, timeout=10)
+            ret, msg = gnmi_subscribe_stream_onchange(path, cnt+1, timeout=10, timestamp=timestamp)
             result_queue.put((ret, msg))
 
         t = threading.Thread(target=worker)
@@ -594,7 +595,20 @@ class TestGNMIConfigDb:
         t.join()
         ret, msg = result_queue.get()
         assert ret == 0, 'Fail to subscribe: ' + msg
-        assert "bgp_asn" in msg, 'Invalid result: ' + msg
+        # run_cmd appends stderr after the JSON output.
+        updates, _ = json.JSONDecoder().raw_decode(msg.lstrip())
+        values = []
+        for update in updates:
+            # Sync can emit an empty snapshot before field updates.
+            if not update:
+                continue
+            for element in ["sonic-db"] + path.strip("/").split("/"):
+                update = update[element]
+            if timestamp:
+                assert "timestamp" in update, 'Missing timestamp: ' + msg
+                update = update["value"]
+            values.append(update)
+        assert any(str(i+1000) in values for i in range(cnt)), 'Missing field values: ' + msg
 
 
 class TestGNMISubscribeOnce:
