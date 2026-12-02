@@ -262,8 +262,7 @@ stages:
     - bash: |
         set -euo pipefail
         make build/test/env.txt
-        sudo unshare --ipc -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
-          env HOME="$HOME" PATH="$PATH" GOENV=off GOTOOLCHAIN=local \
+        env GOENV=off GOTOOLCHAIN=local \
           BUILD_SOURCEVERSION="$(Build.SourceVersion)" BUILD_SOURCEBRANCH="$(Build.SourceBranch)" \
           BUILD_BUILDID="$(Build.BuildId)" bash tests/rpc/run.sh
       workingDirectory: $(System.DefaultWorkingDirectory)/sonic-gnmi

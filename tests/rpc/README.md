@@ -78,10 +78,9 @@ Run `make build/test/env.txt` as the checkout owner before invoking the runner.
 The RPC tests need no root privileges: the runner and environment preparation run
 as that same user, preserving shared build-directory ownership for the subsequent
 integration suite.
-CI gives this runner a private IPC namespace while retaining the checkout user's
-UID/GID. Production handler counters therefore cannot leave a shared-memory
-segment for the later root-run integration suite; the namespace is disposed when
-the runner exits.
+The runner reserves an exclusive shared-memory counter key and passes it through
+`SONIC_GNMI_SHM_KEY`. It removes its own segment on exit and never touches the
+legacy suite's default key. No extra container capabilities are required.
 
 The runner requires a fresh `test-results/rpc` directory so old results cannot be
 mistaken for this execution. Test failures fail the job; logs are published even

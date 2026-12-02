@@ -6,7 +6,21 @@ cd "$repo"
 results="$repo/test-results/rpc"
 [[ -f /.dockerenv && ! -e "$results" ]]
 mkdir -p "$results"
-trap 'rc=$?; printf "%s\n" "$rc" > "$results/exit"; chmod -R a+rX "$results"' EXIT
+cleanup() {
+    rc=$?
+    if [[ -n "${rpc_shmid:-}" ]]; then
+        if ipcrm -m "$rpc_shmid"; then
+            printf 'counter_cleanup=passed\n' >> "$results/ipc.txt"
+        else
+            printf 'counter_cleanup=failed\n' >> "$results/ipc.txt"
+            rc=1
+        fi
+    fi
+    printf '%s\n' "$rc" > "$results/exit"
+    chmod -R a+rX "$results"
+    exit "$rc"
+}
+trap cleanup EXIT
 export PATH="/usr/local/go/bin:$PATH"
 command -v redis-server
 python3 -B -m unittest discover -s tests/rpc -p 'verify_results_test.py' -v \
@@ -31,6 +45,24 @@ export CVL_CFG_FILE="$repo/build/test/cvl_cfg.json"
 export CGO_CFLAGS='-I/usr/include/swss'
 export CGO_CXXFLAGS='-I/usr/include/swss -w -Wall -fpermissive'
 export CGO_LDFLAGS='-lswsscommon -lhiredis'
+
+# Reserve an exclusive counter segment: never reuse the legacy suite's key 7749.
+read -r SONIC_GNMI_SHM_KEY rpc_shmid < <(python3 - <<'PY'
+import ctypes
+import secrets
+libc = ctypes.CDLL(None, use_errno=True)
+for _ in range(10):
+    key = secrets.randbelow(0x3fffffff) + 0x40000000
+    shmid = libc.shmget(key, 1024, 0o3600)  # IPC_CREAT | IPC_EXCL | 0600
+    if shmid >= 0:
+        print(key, shmid)
+        break
+else:
+    raise SystemExit("could not reserve private RPC counter segment")
+PY
+)
+export SONIC_GNMI_SHM_KEY
+printf 'counter_key=%s\ncounter_shmid=%s\n' "$SONIC_GNMI_SHM_KEY" "$rpc_shmid" > "$results/ipc.txt"
 
 # Each package gets a separate process: framework helpers stay CGO-free, while
 # the production AAA consumer uses native SONiC dependencies.
