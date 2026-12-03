@@ -6,7 +6,7 @@ require (
 	github.com/Azure/sonic-mgmt-common v0.0.0-20261118214341-151344241c54
 	github.com/Workiva/go-datastructures v1.1.8
 	github.com/agiledragon/gomonkey/v2 v2.14.4
-	github.com/alicebob/miniredis/v2 v2.40.0
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/c9s/goprocinfo v0.0.0-20210130143923-c95fcf8c64a8
 	github.com/dgrijalva/jwt-go v3.2.1-0.20210802184156-9742bd7fca1c+incompatible
 	github.com/fsnotify/fsnotify v1.4.9
