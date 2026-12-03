@@ -267,6 +267,16 @@ func TestHandlePingUnknownHost(t *testing.T) {
 	}
 }
 
+func TestHandlePingUnknownVrf(t *testing.T) {
+	f := &fakeHostRun{exitCode: 1, lines: []string{"Invalid VRF name"}}
+	useFakeHostRun(t, f)
+	err := HandlePing(&syspb.PingRequest{Destination: "198.51.100.1", NetworkInstance: "Vrf_none"}, &fakePingStream{ctx: context.Background()})
+	wantCode(t, err, codes.InvalidArgument)
+	if f.name != "ip" || !strings.Contains(err.Error(), "Invalid VRF name") {
+		t.Errorf("ran %s, error = %v, want ip vrf exec and its message", f.name, err)
+	}
+}
+
 func TestHandlePingInvalidRequest(t *testing.T) {
 	err := HandlePing(&syspb.PingRequest{}, &fakePingStream{ctx: context.Background()})
 	wantCode(t, err, codes.InvalidArgument)

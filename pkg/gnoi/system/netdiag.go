@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -98,8 +99,10 @@ func commandError(tool string, exitCode int, output []string) error {
 	if msg == "" {
 		msg = fmt.Sprintf("exit code %d", exitCode)
 	}
-	// Both tools exit with 2 for bad arguments and unresolvable hosts.
-	if exitCode == 2 {
+	// Both tools exit with 2 for bad arguments and unresolvable hosts. "ip vrf
+	// exec" prints "Invalid VRF name" and exits with 1, without running the
+	// tool, when the network instance is not a VRF on the host.
+	if exitCode == 2 || slices.Contains(output, "Invalid VRF name") {
 		return status.Errorf(codes.InvalidArgument, "%s: %s", tool, msg)
 	}
 	return status.Errorf(codes.Internal, "%s: %s", tool, msg)
