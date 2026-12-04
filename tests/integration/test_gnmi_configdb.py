@@ -1,6 +1,7 @@
 
 import os
 import json
+import shlex
 import time
 import threading, queue
 from utils import gnmi_set, gnmi_get, gnmi_dump, run_cmd
@@ -569,14 +570,23 @@ class TestGNMIConfigDb:
         assert msg.count("bgp_asn") >= cnt+1, 'Invalid result: ' + msg
 
     @pytest.mark.parametrize("timestamp", [False, True])
-    def test_gnmi_stream_onchange_03(self, timestamp):
-        # Init bgp_asn
-        cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn 65100'
+    @pytest.mark.parametrize("redis_key,field,field_value", [
+        ("DEVICE_METADATA|localhost", "bgp_asn", None),
+        ("PORT|Ethernet4", "description", "{}"),
+        ("PORT|Ethernet4", "description", '{"state":"up"}'),
+    ])
+    def test_gnmi_stream_onchange_03(self, timestamp, redis_key, field, field_value):
+        # Init field
+        cmd = 'redis-cli -n 4 hset "{}" {} 65100'.format(redis_key, field)
         run_cmd(cmd)
 
         result_queue = queue.Queue()
         cnt = 3
-        path = "/CONFIG_DB/localhost/DEVICE_METADATA/localhost/bgp_asn"
+        path = "/CONFIG_DB/localhost/" + redis_key.replace("|", "/") + "/" + field
+        field_values = [str(i+1000) for i in range(cnt)]
+        if field_value is not None:
+            field_values[0] = field_values[-1] = field_value
+        expected_values = field_values if field_value is None else [field_value]
 
         def worker():
             # Subscribe table field
@@ -586,10 +596,10 @@ class TestGNMIConfigDb:
         t = threading.Thread(target=worker)
         t.start()
 
-        # Modify bgp_asn
-        for i in range(cnt):
+        # Modify field
+        for value in field_values:
             time.sleep(0.5)
-            cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn ' + str(i+1000)
+            cmd = 'redis-cli -n 4 hset "{}" {} {}'.format(redis_key, field, shlex.quote(value))
             run_cmd(cmd)
 
         t.join()
@@ -608,7 +618,7 @@ class TestGNMIConfigDb:
                 assert "timestamp" in update, 'Missing timestamp: ' + msg
                 update = update["value"]
             values.append(update)
-        assert any(str(i+1000) in values for i in range(cnt)), 'Missing field values: ' + msg
+        assert any(value in values for value in expected_values), 'Missing field values: ' + msg
 
 
 class TestGNMISubscribeOnce:

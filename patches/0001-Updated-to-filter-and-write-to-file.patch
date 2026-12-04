@@ -9,7 +9,7 @@ Subject: [PATCH] Updated to filter and write to file
  2 files changed, 84 insertions(+), 6 deletions(-)
 
 diff --git a/vendor/github.com/openconfig/gnmi/cli/cli.go b/vendor/github.com/openconfig/gnmi/cli/cli.go
-index 81a8704..b718efd 100644
+index 81a8704..12173da 100644
 --- a/vendor/github.com/openconfig/gnmi/cli/cli.go
 +++ b/vendor/github.com/openconfig/gnmi/cli/cli.go
 @@ -22,6 +22,7 @@ import (
@@ -35,7 +35,7 @@ index 81a8704..b718efd 100644
  			b.add(append(path, "timestamp"), ts)
  			b.add(append(path, "value"), val)
 -		} else {
-+		} else if !onChange {
++		} else if !onChange || query.Target != "EVENTS" || query.Origin != "" {
  			b.add(path, val)
 +		} else {
 +			v := reflect.ValueOf(val)
