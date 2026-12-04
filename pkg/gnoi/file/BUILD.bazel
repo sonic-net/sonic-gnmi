@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//internal/download",
         "//internal/hash",
+        "//pkg/hostfs",
         "//pkg/interceptors/dpuproxy",
         "@com_github_golang_glog//:glog",
         "@com_github_openconfig_gnoi//common",
@@ -28,7 +29,6 @@ go_library(
 native_go_test(
     name = "file_test",
     srcs = [
-        "coverage_boost_test.go",
         "dpu_monkey_test.go",
         "file_test.go",
         "get_test.go",
@@ -39,6 +39,7 @@ native_go_test(
     embed = [":file"],
     deps = [
         "//internal/download",
+        "//pkg/hostfs",
         "//pkg/interceptors/dpuproxy",
         "@com_github_agiledragon_gomonkey_v2//:gomonkey",
         "@com_github_openconfig_gnoi//common",

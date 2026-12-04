@@ -33,9 +33,13 @@ func newFileServer(config *Config) *FileServer {
 		authorizeWrite: func(ctx context.Context) (context.Context, error) {
 			return authenticate(config, ctx, "gnoi", true)
 		},
-		stat:   gnoifile.HandleStat,
-		get:    gnoifile.HandleGet,
-		put:    gnoifile.HandlePut,
+		stat: gnoifile.HandleStat,
+		get:  gnoifile.HandleGet,
+		put: func(stream gnoi_file_pb.File_PutServer) error {
+			return gnoifile.HandlePutWithInboxAuthorization(stream, func(ctx context.Context) error {
+				return requireGNOIAccess(ctx, true)
+			})
+		},
 		remove: gnoifile.HandleFileRemove,
 	}
 }
@@ -45,19 +49,46 @@ func authorizeFileRead(config *Config, ctx context.Context) (context.Context, er
 	if err != nil {
 		return ctx, err
 	}
+	return ctx, requireGNOIAccess(ctx, false)
+}
+
+func authorizeSensitiveGNOI(config *Config, ctx context.Context, writeAccess bool) (context.Context, error) {
+	ctx, err := authenticate(config, ctx, "gnoi", writeAccess)
+	if err != nil {
+		return ctx, err
+	}
+	return ctx, requireGNOIIdentity(ctx)
+}
+
+func requireGNOIIdentity(ctx context.Context) error {
 	if isUnixPeer(ctx) {
-		return ctx, nil
+		return nil
 	}
 
-	rc, ctx := common_utils.GetContext(ctx)
-	if !rc.Auth.AuthEnabled {
-		return ctx, status.Error(codes.Unauthenticated, "File read RPCs require application authentication over TCP")
+	rc, _ := common_utils.GetContext(ctx)
+	if !rc.Auth.AuthEnabled || rc.Auth.User == "" {
+		return status.Error(codes.Unauthenticated, "this gNOI operation requires application authentication over TCP")
 	}
-	if err := checkRequiredRoleAccess(&rc.Auth, "gnoi", false); err != nil {
-		return ctx, status.Error(codes.PermissionDenied, err.Error())
-	}
-	return ctx, nil
+	return nil
 }
+
+func requireGNOIAccess(ctx context.Context, writeAccess bool) error {
+	if err := requireGNOIIdentity(ctx); err != nil || isUnixPeer(ctx) {
+		return err
+	}
+	rc, _ := common_utils.GetContext(ctx)
+	if err := checkRequiredRoleAccess(&rc.Auth, "gnoi", writeAccess); err != nil {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+	return nil
+}
+
+type authorizedPutStream struct {
+	gnoi_file_pb.File_PutServer
+	ctx context.Context
+}
+
+func (stream authorizedPutStream) Context() context.Context { return stream.ctx }
 
 func (srv *FileServer) Stat(ctx context.Context, req *gnoi_file_pb.StatRequest) (*gnoi_file_pb.StatResponse, error) {
 	log.Infof("GNOI File Stat RPC called with request: %+v", req)
@@ -96,12 +127,12 @@ func (srv *FileServer) TransferToRemote(ctx context.Context, req *gnoi_file_pb.T
 // It authenticates the request and delegates to the pure Go handler.
 func (srv *FileServer) Put(stream gnoi_file_pb.File_PutServer) error {
 	log.Infof("GNOI File Put RPC called")
-	_, err := srv.authorizeWrite(stream.Context())
+	ctx, err := srv.authorizeWrite(stream.Context())
 	if err != nil {
 		log.Errorf("authentication failed in Put RPC: %v", err)
 		return err
 	}
-	return srv.put(stream)
+	return srv.put(authorizedPutStream{File_PutServer: stream, ctx: ctx})
 }
 
 // Remove implements the corresponding RPC.

@@ -148,16 +148,11 @@ func TestGNOIWriteAuthorization(t *testing.T) {
 			wantSuccessCalls: 1,
 			invoke: func(ctx context.Context) (int, error) {
 				backendCalls := 0
-				patch := gomonkey.ApplyFunc(
-					gnoifile.HandlePut,
-					func(filepb.File_PutServer) error {
-						backendCalls++
-						return nil
-					},
-				)
-				defer patch.Reset()
-
 				srv := newFileServer(cfg)
+				srv.put = func(filepb.File_PutServer) error {
+					backendCalls++
+					return nil
+				}
 				err := srv.Put(&writeAuthorizationPutStream{ctx: ctx})
 				return backendCalls, err
 			},

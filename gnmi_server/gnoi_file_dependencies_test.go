@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
@@ -70,6 +72,7 @@ func TestFileProductionServiceUDS(t *testing.T) {
 
 func verifyFileService(t *testing.T, client filepb.FileClient) {
 	t.Helper()
+	const maxChunkSize = 64 * 1024
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// Public read access checks every ancestor. Use a public temp directory
@@ -95,14 +98,22 @@ func verifyFileService(t *testing.T, client filepb.FileClient) {
 		if err != nil {
 			return err
 		}
-		for _, req := range []*filepb.PutRequest{
-			{Request: &filepb.PutRequest_Open{Open: &filepb.PutRequest_Details{RemoteFile: path, Permissions: 0644}}},
-			{Request: &filepb.PutRequest_Contents{Contents: data}},
-			{Request: &filepb.PutRequest_Hash{Hash: &types.HashType{Method: types.HashType_MD5, Hash: hash}}},
-		} {
-			if err := stream.Send(req); err != nil {
+		if err := stream.Send(&filepb.PutRequest{
+			Request: &filepb.PutRequest_Open{Open: &filepb.PutRequest_Details{RemoteFile: path, Permissions: 0644}},
+		}); err != nil {
+			return err
+		}
+		for chunk := range slices.Chunk(data, maxChunkSize) {
+			if err := stream.Send(&filepb.PutRequest{
+				Request: &filepb.PutRequest_Contents{Contents: chunk},
+			}); err != nil {
 				return err
 			}
+		}
+		if err := stream.Send(&filepb.PutRequest{
+			Request: &filepb.PutRequest_Hash{Hash: &types.HashType{Method: types.HashType_MD5, Hash: hash}},
+		}); err != nil {
+			return err
 		}
 		_, err = stream.CloseAndRecv()
 		return err
@@ -137,7 +148,7 @@ func verifyFileService(t *testing.T, client filepb.FileClient) {
 			t.Fatal("response received after final hash")
 		}
 		if chunk := response.GetContents(); chunk != nil {
-			if len(chunk) > 64*1024 {
+			if len(chunk) > maxChunkSize {
 				t.Fatalf("oversized chunk: %d", len(chunk))
 			}
 			downloaded = append(downloaded, chunk...)
@@ -185,6 +196,32 @@ type fileUnreadPutStream struct{ filepb.File_PutServer }
 func (*fileUnreadPutStream) Context() context.Context { return context.Background() }
 func (*fileUnreadPutStream) Recv() (*filepb.PutRequest, error) {
 	panic("denied Put must not receive client data")
+}
+
+type inboxOpenOnlyStream struct {
+	filepb.File_PutServer
+	ctx      context.Context
+	received bool
+}
+
+func (s *inboxOpenOnlyStream) Context() context.Context { return s.ctx }
+
+func (s *inboxOpenOnlyStream) Recv() (*filepb.PutRequest, error) {
+	if s.received {
+		panic("denied inbox Put read a second frame")
+	}
+	s.received = true
+	return &filepb.PutRequest{Request: &filepb.PutRequest_Open{Open: &filepb.PutRequest_Details{
+		RemoteFile: "/var/lib/sonic/dldd/inbox/dld_rules.yaml",
+	}}}, nil
+}
+
+func TestFileInboxPutRejectsTCPWithoutIdentity(t *testing.T) {
+	server := newFileServer(&Config{EnableNativeWrite: true})
+	stream := &inboxOpenOnlyStream{ctx: peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{}})}
+	if err := server.Put(stream); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("Put() returned %v, want Unauthenticated", err)
+	}
 }
 
 type fileUnsentGetStream struct{ filepb.File_GetServer }
