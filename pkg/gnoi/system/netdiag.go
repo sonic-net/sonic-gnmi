@@ -80,6 +80,16 @@ func msToNs(ms string) (int64, bool) {
 	return int64(math.Round(v * 1e6)), true
 }
 
+// atoi32 parses a count printed by ping or traceroute. A value that does not
+// fit the int32 response fields is not a number they print, so it is rejected.
+func atoi32(s string) (int32, bool) {
+	v, err := strconv.ParseInt(s, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return int32(v), true
+}
+
 // runError turns an error from running ping or traceroute (the client went
 // away, a failed Send, or the command did not start) into a gRPC error.
 func runError(tool string, err error) error {

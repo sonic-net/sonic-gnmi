@@ -77,6 +77,19 @@ func TestValidateHostArg(t *testing.T) {
 	}
 }
 
+func TestAtoi32(t *testing.T) {
+	for s, want := range map[string]int32{"0": 0, "64": 64, "2147483647": 2147483647} {
+		if v, ok := atoi32(s); !ok || v != want {
+			t.Errorf("atoi32(%q) = %d, %v, want %d, true", s, v, ok, want)
+		}
+	}
+	for _, s := range []string{"", "x", "2147483648", "99999999999"} {
+		if v, ok := atoi32(s); ok {
+			t.Errorf("atoi32(%q) = %d, true, want false", s, v)
+		}
+	}
+}
+
 func TestHostVrf(t *testing.T) {
 	for in, want := range map[string]string{"": "", "default": "", "DEFAULT": "", "mgmt": "mgmt", "Vrf_red": "Vrf_red"} {
 		got, err := hostVrf(in)
