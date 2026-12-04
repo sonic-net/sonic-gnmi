@@ -235,6 +235,25 @@ stages:
       image: sonicdev-microsoft.azurecr.io:443/sonic-slave-trixie:$(BUILD_BRANCH)
 
     steps:
+    # Older RPC runs created these generated directories under sudo. Repair only
+    # their ownership before checkout on reused agents; new runs stay unprivileged.
+    - bash: |
+        set -euo pipefail
+        for path in "$(System.DefaultWorkingDirectory)/sonic-gnmi/build/test" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/rpc" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/.pytest_cache" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/tests/integration/__pycache__" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/tests/rpc/__pycache__" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/tools/ci/__pycache__" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/tools/test/__pycache__" \
+                    "$(System.DefaultWorkingDirectory)/sonic-gnmi/testdata/mtls/crls/crl_flush"; do
+          if [[ -d "$path" && ! -L "$path" ]]; then
+            sudo chown -hR "$(id -u):$(id -g)" "$path"
+          fi
+        done
+      workingDirectory: $(Agent.TempDirectory)
+      displayName: 'Restore ownership of prior RPC-generated files'
+
     - template: .azure/templates/setup-test-env.yml
       parameters:
         buildBranch: $(BUILD_BRANCH)
@@ -244,6 +263,37 @@ stages:
         set -euo pipefail
         cd sonic-gnmi
         make all
+      displayName: "Build native test dependencies"
+
+    - bash: |
+        set -euo pipefail
+        make build/test/env.txt
+        env GOENV=off GOTOOLCHAIN=local \
+          BUILD_SOURCEVERSION="$(Build.SourceVersion)" BUILD_SOURCEBRANCH="$(Build.SourceBranch)" \
+          BUILD_BUILDID="$(Build.BuildId)" bash tests/rpc/run.sh
+      workingDirectory: $(System.DefaultWorkingDirectory)/sonic-gnmi
+      displayName: 'Run RPC framework and certificate AAA tests'
+      timeoutInMinutes: 10
+
+    - task: PublishTestResults@2
+      displayName: 'Publish RPC automation results'
+      condition: always()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: '$(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/rpc/*.xml'
+        failTaskOnFailedTests: true
+        failTaskOnMissingResultsFile: true
+        publishRunAttachments: true
+        testRunTitle: 'RPC framework and certificate AAA'
+
+    - publish: $(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/rpc
+      artifact: rpc-tests
+      displayName: 'Archive RPC source, results and cleanup evidence'
+      condition: always()
+
+    - bash: |
+        set -euo pipefail
+        cd sonic-gnmi
         $(UNIT_TEST_FLAG) make test-integration
       displayName: "Run integration tests"
 
