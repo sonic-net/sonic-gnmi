@@ -117,14 +117,14 @@ type pingParser struct {
 func (p *pingParser) parse(line string) *syspb.PingResponse {
 	if m := pingReplyRe.FindStringSubmatch(line); m != nil {
 		resp := &syspb.PingResponse{Source: m[2]}
-		if v, err := strconv.Atoi(m[1]); err == nil {
-			resp.Bytes = int32(v)
+		if v, ok := atoi32(m[1]); ok {
+			resp.Bytes = v
 		}
-		if v, err := strconv.Atoi(m[3]); err == nil {
-			resp.Sequence = int32(v)
+		if v, ok := atoi32(m[3]); ok {
+			resp.Sequence = v
 		}
-		if v, err := strconv.Atoi(m[4]); err == nil {
-			resp.Ttl = int32(v)
+		if v, ok := atoi32(m[4]); ok {
+			resp.Ttl = v
 		}
 		if ns, ok := msToNs(m[5]); ok {
 			resp.Time = ns
@@ -133,11 +133,11 @@ func (p *pingParser) parse(line string) *syspb.PingResponse {
 	}
 	if m := pingSentRe.FindStringSubmatch(line); m != nil {
 		p.summary = &syspb.PingResponse{}
-		if v, err := strconv.Atoi(m[1]); err == nil {
-			p.summary.Sent = int32(v)
+		if v, ok := atoi32(m[1]); ok {
+			p.summary.Sent = v
 		}
-		if v, err := strconv.Atoi(m[2]); err == nil {
-			p.summary.Received = int32(v)
+		if v, ok := atoi32(m[2]); ok {
+			p.summary.Received = v
 		}
 		if t := pingTimeRe.FindStringSubmatch(line); t != nil {
 			if ns, ok := msToNs(t[1]); ok {
