@@ -95,11 +95,11 @@ Date: Thu, 5 Jan 2023 04:43:13 +0000
 Subject: [PATCH] Updated to filter and write to file
 
 ---
- vendor/github.com/openconfig/gnmi/cli/cli.go  | 13 +++-
+ vendor/github.com/openconfig/gnmi/cli/cli.go  | 18 ++++-
  .../openconfig/gnmi/cmd/gnmi_cli/gnmi_cli.go  | 72 +++++++++++++++++--
- 2 files changed, 79 insertions(+), 6 deletions(-)
+ 2 files changed, 84 insertions(+), 6 deletions(-)
 
-index 81a8704..ca0a383 100644
+index 81a8704..12173da 100644
 diff --git a/cli/cli.go b/cli/cli.go
 --- a/cli/cli.go
 +++ b/cli/cli.go
@@ -121,17 +121,22 @@ diff --git a/cli/cli.go b/cli/cli.go
  	display := func(path []string, ts time.Time, val interface{}) {
  		if !complete {
  			return
-@@ -295,8 +297,15 @@ func displayStreamingResults(ctx context.Context, query client.Query, cfg *Confi
+@@ -295,8 +297,20 @@ func displayStreamingResults(ctx context.Context, query client.Query, cfg *Confi
  		if cfg.Timestamp != "" {
  			b.add(append(path, "timestamp"), ts)
  			b.add(append(path, "value"), val)
 -		} else {
-+		} else if !onChange {
++		} else if !onChange || query.Target != "EVENTS" || query.Origin != "" {
  			b.add(path, val)
 +		} else {
 +			v := reflect.ValueOf(val)
 +			if v.Kind() == reflect.String {
-+				json.Unmarshal([]byte(v.String()), &b)
++				var event pathmap
++				if err := json.Unmarshal([]byte(v.String()), &event); err == nil && event != nil {
++					b = event
++				} else {
++					b.add(path, val)
++				}
 +			} else {
 +				b.add(path, val)
 +			}

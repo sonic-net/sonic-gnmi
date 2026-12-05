@@ -183,7 +183,7 @@ def gnmi_subscribe_stream_sample(gnmi_path, interval, count, timeout):
     ret, msg = run_cmd(cmd)
     return ret, msg
 
-def gnmi_subscribe_stream_onchange(gnmi_path, count, timeout):
+def gnmi_subscribe_stream_onchange(gnmi_path, count, timeout, timestamp=False):
     path = os.getcwd()
     cmd = path + '/build/bin/gnmi_cli '
     cmd += '-client_types=gnmi -a 127.0.0.1:8080 -logtostderr -insecure -latency '
@@ -193,6 +193,8 @@ def gnmi_subscribe_stream_onchange(gnmi_path, count, timeout):
         cmd += '-streaming_timeout=%u ' % timeout
     cmd += '-query_type=streaming '
     cmd += '-streaming_type=ON_CHANGE -updates_only '
+    if timestamp:
+        cmd += '-timestamp on '
     cmd += '-expected_count %u ' % count
     cmd += '-q %s' % (gnmi_path)
     ret, msg = run_cmd(cmd)
