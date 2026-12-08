@@ -1498,7 +1498,15 @@ func TestTLSCertAuthDisabledWhenNoCaCert(t *testing.T) {
 
 func TestTLSCertAuthRequiresUsableTCPAuthentication(t *testing.T) {
 	originalArgs := os.Args
-	t.Cleanup(func() { os.Args = originalArgs })
+	originalRefresh := gnmi.JwtRefreshInt
+	originalValid := gnmi.JwtValidInt
+	originalCRL := gnmi.GetCrlExpireDuration()
+	t.Cleanup(func() {
+		os.Args = originalArgs
+		gnmi.JwtRefreshInt = originalRefresh
+		gnmi.JwtValidInt = originalValid
+		gnmi.SetCrlExpireDuration(originalCRL)
+	})
 
 	tests := []struct {
 		name        string
@@ -1557,7 +1565,15 @@ func TestTLSCertAuthRequiresUsableTCPAuthentication(t *testing.T) {
 
 func TestRunTelemetryRejectsMissingClientCA(t *testing.T) {
 	originalArgs := os.Args
-	t.Cleanup(func() { os.Args = originalArgs })
+	originalRefresh := gnmi.JwtRefreshInt
+	originalValid := gnmi.JwtValidInt
+	originalCRL := gnmi.GetCrlExpireDuration()
+	t.Cleanup(func() {
+		os.Args = originalArgs
+		gnmi.JwtRefreshInt = originalRefresh
+		gnmi.JwtValidInt = originalValid
+		gnmi.SetCrlExpireDuration(originalCRL)
+	})
 	// Stop the original configuration before server initialization in the negative control.
 	t.Setenv("SONIC_GNMI_SHM_KEY", "invalid")
 	os.Args = []string{"telemetry", "-port", "8080", "-insecure", "-allow_no_client_auth", "-client_auth", "cert"}
