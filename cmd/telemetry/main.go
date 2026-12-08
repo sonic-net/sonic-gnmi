@@ -210,7 +210,7 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 		EnableCrl:                fs.Bool("enable_crl", false, "Enable certificate revocation list"),
 		CrlExpireDuration:        fs.Int("crl_expire_duration", 86400, "Certificate revocation list cache expire duration"),
 		ImgDirPath:               fs.String("img_dir", "/tmp/host_tmp", "Directory path where image will be transferred."),
-		CaCert:                   fs.String("ca_crt", "", "CA certificate for client certificate validation. Optional."),
+		CaCert:                   fs.String("ca_crt", "", "CA certificate for client certificate validation. Required for certificate-only TLS TCP authentication."),
 		ServerCert:               fs.String("server_crt", "", "TLS server certificate"),
 		ServerKey:                fs.String("server_key", "", "TLS server private key"),
 		CaCertLnk:                fs.String("ca_cert_lnk", "/keys/ca_cert.lnk", "Path for CA certificate symlink"),
@@ -347,6 +347,12 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 			log.Warning("client_auth mode cert requires TLS. Keeping cert mode enabled; certificate authentication cannot authenticate noTLS TCP peers.")
 		} else if *telemetryCfg.CaCert == "" {
 			telemetryCfg.UserAuth.Unset("cert")
+			tcpEnabled := cfg.Port > 0 || (cfg.Port == 0 && cfg.UnixSocket == "")
+			if tcpEnabled && !telemetryCfg.UserAuth.Any() {
+				return nil, nil, fmt.Errorf(
+					"TLS TCP certificate authentication requires --ca_crt; " +
+						"configure a client CA or another application authentication method")
+			}
 			log.Warning("client_auth mode cert requires ca_crt. Disabling cert mode authentication.")
 		}
 	}
