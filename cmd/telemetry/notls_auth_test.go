@@ -75,7 +75,7 @@ func TestNoTLSAuthenticationConfiguration(t *testing.T) {
 		{"UDS only negative port", []string{"-port", "-1", "-unix_socket", "/tmp/test.sock", "-client_auth", "cert"}, gnmi.AuthTypes{"cert": true}, false},
 		{"dual listener certificate only", []string{"-unix_socket", "/tmp/test.sock", "-client_auth", "cert"}, gnmi.AuthTypes{"cert": true}, false},
 		{"TLS certificate", []string{"-noTLS=false", "-insecure", "-ca_crt", "unused.pem", "-client_auth", "cert"}, gnmi.AuthTypes{"cert": true}, false},
-		{"TLS without CA unchanged", []string{"-noTLS=false", "-insecure", "-client_auth", "cert"}, gnmi.AuthTypes{}, false},
+		{"TLS certificate only without CA rejected", []string{"-noTLS=false", "-insecure", "-client_auth", "cert"}, nil, true},
 		{"TLS mixed without CA", []string{"-noTLS=false", "-insecure", "-client_auth", "cert,password"}, gnmi.AuthTypes{"password": true}, false},
 		{"invalid authentication mode", []string{"-client_auth", "invalid"}, nil, true},
 		{"malformed boolean", []string{"-noTLS=invalid"}, nil, true},
@@ -129,7 +129,7 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 			case "native-default":
 				extraArgs = []string{"-gnmi_native_write=true"}
 			case "tls-no-ca":
-				extraArgs = []string{"-noTLS=false", "-insecure", "-allow_no_client_auth", "-client_auth", "cert"}
+				extraArgs = []string{"-noTLS=false", "-insecure", "-allow_no_client_auth", "-client_auth", "cert,password"}
 			case "uds-only":
 				extraArgs = []string{"-port", "0", "-unix_socket", socket, "-client_auth", "cert"}
 			}
@@ -270,12 +270,12 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 				check(ctx, codes.InvalidArgument)
 				return
 			}
-			if mode == "none" || mode == "tls-no-ca" {
+			if mode == "none" {
 				check(ctx, codes.Unauthenticated)
 				return
 			}
 			check(ctx, codes.Unauthenticated)
-			if mode == "password" || mode == "cert,password" || mode == "native-default" {
+			if mode == "password" || mode == "cert,password" || mode == "native-default" || mode == "tls-no-ca" {
 				check(metadata.NewOutgoingContext(ctx, metadata.Pairs("username", "fixture", "password", "wrong")), codes.Unauthenticated)
 				check(metadata.NewOutgoingContext(ctx, metadata.Pairs("username", "fixture", "password", "fixture-password")), codes.InvalidArgument)
 				check(metadata.NewOutgoingContext(ctx, metadata.Pairs("username", "denied", "password", "fixture-password")), codes.PermissionDenied)
