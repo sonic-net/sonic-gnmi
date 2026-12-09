@@ -630,8 +630,8 @@ var testHealthzCases = []struct {
 				t.Fatalf("failed to reset temp file: %v", err)
 			}
 
-			patch := gomonkey.ApplyFunc(os.Open, func(path string) (*os.File, error) {
-				want := healthzArtifactPath(req.GetId())
+			patch := gomonkey.ApplyFunc(openHealthzArtifact, func(path string) (*os.File, error) {
+				want := req.GetId()
 				if path != want {
 					t.Fatalf("os.Open(%q), want %q", path, want)
 				}
@@ -863,9 +863,9 @@ func TestHealthzArtifactAuthorizationPrecedesRequestAndFileHandling(t *testing.T
 		}
 		return ctx, authErr
 	})
-	patches.ApplyFunc(os.Open, func(string) (*os.File, error) {
+	patches.ApplyFunc(openHealthzArtifact, func(string) (*os.File, error) {
 		openCalls++
-		return nil, fmt.Errorf("os.Open must not be called after authorization denial")
+		return nil, fmt.Errorf("artifact must not be opened after authorization denial")
 	})
 
 	requests := []*healthz.ArtifactRequest{
