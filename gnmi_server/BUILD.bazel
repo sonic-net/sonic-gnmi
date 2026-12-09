@@ -137,6 +137,7 @@ native_go_test(
         "gnsi_certz_test.go",
         "gnsi_credentialz_test.go",
         "gnsi_pathz_test.go",
+        "gnsi_rotation_authorization_test.go",
         "gnsi_util_test.go",
         "handler_test.go",
         "interface_cli_test.go",
@@ -161,6 +162,7 @@ native_go_test(
     ],
     embed = [":gnmi_server"],
     deps = [
+        "//internal/authentication",
         "//common_utils",
         "//internal/download",
         "//pkg/bypass",
