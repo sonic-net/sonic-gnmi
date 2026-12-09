@@ -6394,12 +6394,12 @@ func TestServerDualListener(t *testing.T) {
 			tcpServices := s.s.GetServiceInfo()
 			udsServices := s.udsServer.GetServiceInfo()
 			for _, services := range []map[string]grpc.ServiceInfo{tcpServices, udsServices} {
-				for _, name := range []string{"gnmi.gNMI", "gnoi.factory_reset.FactoryReset", "gnsi.certz.v1.Certz", "gnsi.authz.v1.Authz", "gnsi.pathz.v1.Pathz", "gnsi.credentialz.v1.Credentialz", "gnoi.sonic_jwt.SonicJwtService", "sonic.gnoi.oras.v1.Oras"} {
+				for _, name := range []string{"gnmi.gNMI", "gnoi.factory_reset.FactoryReset", "gnsi.certz.v1.Certz", "gnsi.authz.v1.Authz", "gnsi.pathz.v1.Pathz", "gnsi.credentialz.v1.Credentialz", "gnoi.sonic_jwt.SonicJwtService", "sonic.gnoi.oras.v1.Oras", "gnoi.healthz.Healthz"} {
 					if _, ok := services[name]; !ok {
 						t.Errorf("missing shared service %s", name)
 					}
 				}
-				for _, name := range []string{"gnoi.system.System", "gnoi.file.File", "gnoi.os.OS", "gnoi.containerz.Containerz", "gnoi.healthz.Healthz"} {
+				for _, name := range []string{"gnoi.system.System", "gnoi.file.File", "gnoi.os.OS", "gnoi.containerz.Containerz"} {
 					if _, ok := services[name]; ok != (tc.enableNativeWrite || tc.enableTranslibWrite) {
 						t.Errorf("incorrect write-gated registration for %s", name)
 					}
@@ -7465,14 +7465,13 @@ func init() {
 
 func TestMain(m *testing.M) {
 	defer test_utils.MemLeakCheck()
-	// Keep journal and host-artifact writes inside this suite's private tree.
+	// Keep journal writes inside this suite's private tree.
 	root, err := os.MkdirTemp("", "gnmi-suite-")
 	if err != nil {
 		panic(err)
 	}
 	defer os.RemoveAll(root)
 	hostVarLogPath = filepath.Join(root, "log")
-	healthzHostRoot = filepath.Join(root, "host")
 	if err := os.MkdirAll(hostVarLogPath, 0755); err != nil {
 		panic(err)
 	}

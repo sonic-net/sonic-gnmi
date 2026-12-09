@@ -2,7 +2,6 @@ package file
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	gnoitypes "github.com/openconfig/gnoi/types"
 	"github.com/sonic-net/sonic-gnmi/gnoi_client/config"
 	"github.com/sonic-net/sonic-gnmi/gnoi_client/utils"
+	"github.com/sonic-net/sonic-gnmi/internal/hash"
 	"google.golang.org/grpc"
 )
 
@@ -143,7 +143,7 @@ func Put(conn *grpc.ClientConn, ctx context.Context) {
 	}
 
 	// Send file content in chunks
-	hasher := sha256.New()
+	hasher := hash.NewStreamingMD5Calculator()
 	buf := make([]byte, chunkSize)
 	for {
 		n, err := f.Read(buf)
@@ -168,13 +168,11 @@ func Put(conn *grpc.ClientConn, ctx context.Context) {
 	}
 
 	// Send final hash message
-	hasher = sha256.New()
-	fileHash := hasher.Sum(nil)
 	err = stream.Send(&pb.PutRequest{
 		Request: &pb.PutRequest_Hash{
 			Hash: &gnoitypes.HashType{
-				Method: gnoitypes.HashType_SHA256,
-				Hash:   fileHash,
+				Method: gnoitypes.HashType_MD5,
+				Hash:   hasher.Sum(),
 			},
 		},
 	})
