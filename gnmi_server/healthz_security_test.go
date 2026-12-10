@@ -2,12 +2,15 @@ package gnmi
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/openconfig/gnoi/healthz"
+	"github.com/openconfig/gnoi/types"
 	"github.com/sonic-net/sonic-gnmi/internal/authentication"
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"google.golang.org/grpc/codes"
@@ -157,6 +160,164 @@ func TestHealthzArtifactRejectsUnsafeRoot(t *testing.T) {
 			err := newHealthzArtifactTestServer().Artifact(&healthz.ArtifactRequest{Id: "/tmp/dump/fixture"}, stream)
 			if status.Code(err) != codes.PermissionDenied || len(stream.responses) != 0 {
 				t.Fatalf("unsafe directory: responses=%d, error=%v", len(stream.responses), err)
+			}
+		})
+	}
+}
+
+func TestHealthzArtifactMissingRoot(t *testing.T) {
+	previous := healthzHostRoot
+	healthzHostRoot = t.TempDir()
+	t.Cleanup(func() { healthzHostRoot = previous })
+
+	file, err := openHealthzArtifact("/tmp/dump/fixture")
+	if file != nil {
+		file.Close()
+		t.Fatal("missing artifact directory returned an open file")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing artifact directory error = %v, want not exist", err)
+	}
+}
+
+func TestHealthzArtifactRejectsNonRegularFile(t *testing.T) {
+	previous := healthzHostRoot
+	healthzHostRoot = t.TempDir()
+	t.Cleanup(func() { healthzHostRoot = previous })
+	directory := healthzArtifactPath("/tmp/dump")
+	if err := os.MkdirAll(filepath.Join(directory, "directory"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(directory, "fifo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"directory", "fifo"} {
+		t.Run(name, func(t *testing.T) {
+			file, err := openHealthzArtifact("/tmp/dump/" + name)
+			if file != nil {
+				file.Close()
+				t.Fatal("non-regular artifact returned an open file")
+			}
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("non-regular artifact error = %v, want InvalidArgument", err)
+			}
+		})
+	}
+}
+
+func TestHealthzArtifactFilesystemErrors(t *testing.T) {
+	previous := healthzHostRoot
+	healthzHostRoot = t.TempDir()
+	t.Cleanup(func() { healthzHostRoot = previous })
+	directory := healthzArtifactPath("/tmp/dump")
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "fixture")
+	if err := os.WriteFile(path, []byte("inert fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, operation := range []string{"open root", "stat root", "stat artifact"} {
+		t.Run(operation, func(t *testing.T) {
+			injected := errors.New("injected filesystem failure")
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+			var root *os.Root
+			var opened *os.File
+			switch operation {
+			case "open root":
+				patches.ApplyFunc(os.OpenRoot, func(string) (*os.Root, error) {
+					return nil, injected
+				})
+			case "stat root":
+				var err error
+				root, err = os.OpenRoot(directory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				patches.ApplyFunc(os.OpenRoot, func(string) (*os.Root, error) {
+					return root, nil
+				})
+				patches.ApplyFunc((*os.Root).Stat, func(*os.Root, string) (os.FileInfo, error) {
+					return nil, injected
+				})
+			case "stat artifact":
+				var err error
+				opened, err = os.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer opened.Close()
+				patches.ApplyFunc((*os.Root).OpenFile, func(*os.Root, string, int, os.FileMode) (*os.File, error) {
+					return opened, nil
+				})
+				patches.ApplyFunc((*os.File).Stat, func(*os.File) (os.FileInfo, error) {
+					return nil, injected
+				})
+			}
+
+			file, err := openHealthzArtifact("/tmp/dump/fixture")
+			patches.Reset()
+			if file != nil {
+				file.Close()
+				t.Fatal("filesystem failure returned an open artifact")
+			}
+			if !errors.Is(err, injected) {
+				t.Fatalf("artifact error = %v, want %v", err, injected)
+			}
+			if root != nil {
+				if _, err := root.Stat("."); !errors.Is(err, os.ErrClosed) {
+					t.Fatalf("root after failure: error=%v, want closed", err)
+				}
+			}
+			if opened != nil {
+				if _, err := opened.Stat(); !errors.Is(err, os.ErrClosed) {
+					t.Fatalf("artifact after failure: error=%v, want closed", err)
+				}
+			}
+		})
+	}
+}
+
+type healthzCollectSecurityBackend struct {
+	ssc.FakeClient
+	artifact string
+}
+
+func (backend *healthzCollectSecurityBackend) HealthzCollect(string) (string, error) {
+	return backend.artifact, nil
+}
+
+func TestHealthzGetArtifactAccessErrors(t *testing.T) {
+	previous := healthzHostRoot
+	healthzHostRoot = t.TempDir()
+	t.Cleanup(func() { healthzHostRoot = previous })
+	if err := os.MkdirAll(healthzArtifactPath("/tmp/dump/directory"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name string
+		id   string
+		want codes.Code
+	}{
+		{name: "outside root", id: "/tmp/dump-sibling/fixture", want: codes.InvalidArgument},
+		{name: "non-regular file", id: "/tmp/dump/directory", want: codes.InvalidArgument},
+		{name: "missing file", id: "/tmp/dump/missing", want: codes.Internal},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := &healthzCollectSecurityBackend{artifact: tt.id}
+			patches := gomonkey.ApplyFunc(ssc.NewDbusClient, func() (ssc.Service, error) {
+				return backend, nil
+			})
+			defer patches.Reset()
+
+			response, err := getDebugData(&types.Path{})
+			if response != nil || status.Code(err) != tt.want {
+				t.Fatalf("artifact access: response=%v, error=%v, want %v", response, err, tt.want)
 			}
 		})
 	}
