@@ -352,7 +352,7 @@ func (srv *HealthzServer) Artifact(req *healthz.ArtifactRequest, stream healthz.
 // Acknowledge implements the corresponding RPC.
 func (srv *HealthzServer) Acknowledge(ctx context.Context, req *healthz.AcknowledgeRequest) (*healthz.AcknowledgeResponse, error) {
 	log.V(1).Infof("Acknowledge RPC Get request ID: %+v", req.GetId())
-	ctx, err := authenticate(srv.config, ctx, "gnoi", true)
+	_, err := authenticate(srv.config, ctx, "gnoi", true)
 	if err != nil {
 		log.Errorf("Healthz.Acknowledge authentication failed: %v", err)
 		return nil, err
