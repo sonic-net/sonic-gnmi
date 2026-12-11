@@ -1707,6 +1707,8 @@ func TestProbePathElements(t *testing.T) {
 		rclient := Target2RedisDb[ns]["STATE_DB"]
 		rclient.HSet(context.Background(), "VLAN_MEMBER_TABLE|Vlan100|Ethernet0", "tagging_mode", "tagged")
 		defer rclient.Del(context.Background(), "VLAN_MEMBER_TABLE|Vlan100|Ethernet0")
+		rclient.HSet(context.Background(), "VLAN_MEMBER_TABLE|Vlan100", "other_field", "1")
+		defer rclient.Del(context.Background(), "VLAN_MEMBER_TABLE|Vlan100")
 
 		pathG2S := map[*gnmipb.Path][]tablePath{
 			{}: {{dbNamespace: ns, dbName: "STATE_DB", tableName: "VLAN_MEMBER_TABLE", tableKey: "Vlan100|Ethernet0", delimitor: "|"}},
@@ -1721,6 +1723,20 @@ func TestProbePathElements(t *testing.T) {
 			if tblPaths[0].field != "" {
 				t.Errorf("expected empty field, got %v", tblPaths[0].field)
 			}
+		}
+	})
+
+	t.Run("CompositeKey_NeitherExists_DefaultsToKey", func(t *testing.T) {
+		path := &gnmipb.Path{}
+		pathG2S := map[*gnmipb.Path][]tablePath{
+			path: {{dbName: "STATE_DB", tableName: "VLAN_MEMBER_TABLE", tableKey: "Vlan999|Ethernet0", delimitor: "|"}},
+		}
+		if err := probePathElements(&pathG2S); err != nil {
+			t.Fatal(err)
+		}
+		got := pathG2S[path][0]
+		if got.tableKey != "Vlan999|Ethernet0" || got.field != "" {
+			t.Fatalf("future composite key misclassified: %+v", got)
 		}
 	})
 
@@ -1754,6 +1770,147 @@ func TestProbePathElements(t *testing.T) {
 			t.Errorf("expected error for missing Redis client")
 		}
 	})
+}
+
+func TestDbClientOnChangeFieldCreation(t *testing.T) {
+	for _, tc := range []struct {
+		name, tableKey, value      string
+		existing, initialReadError bool
+	}{
+		{name: "keyed_hash", tableKey: "Ethernet0", value: "value1"},
+		{name: "bare_hash", value: "value1"},
+		{name: "empty_value", tableKey: "Ethernet0"},
+		{name: "existing_field", tableKey: "Ethernet0", value: "value1", existing: true},
+		{name: "initial_read_error", tableKey: "Ethernet0", existing: true, initialReadError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer saveAndResetTarget2RedisDb()()
+			originalTCP := UseRedisLocalTcpPort
+			UseRedisLocalTcpPort = false
+			defer func() { UseRedisLocalTcpPort = originalTCP }()
+
+			mr := miniredis.RunT(t)
+			rc := redis.NewClient(&redis.Options{Addr: mr.Addr(), DB: 6, MaxRetries: -1})
+			defer rc.Close()
+			Target2RedisDb[""] = map[string]*redis.Client{"STATE_DB": rc}
+
+			key := "TEST_TABLE"
+			path := &gnmipb.Path{Elem: []*gnmipb.PathElem{{Name: key}}}
+			if tc.tableKey != "" {
+				key += "|" + tc.tableKey
+				path.Elem = append(path.Elem, &gnmipb.PathElem{Name: tc.tableKey})
+			}
+			path.Elem = append(path.Elem, &gnmipb.PathElem{Name: "new_field"})
+			if err := rc.HSet(context.Background(), key, "other_field", "1").Err(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.existing {
+				initial := "initial"
+				if tc.initialReadError {
+					initial = ""
+				}
+				if err := rc.HSet(context.Background(), key, "new_field", initial).Err(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			c, err := NewDbClient([]*gnmipb.Path{path}, &gnmipb.Path{Target: "STATE_DB"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticks := make(chan time.Time, 1)
+			reads := make(chan struct{}, 1)
+			originalTicker := GetIntervalTicker()
+			SetIntervalTicker(func(time.Duration) <-chan time.Time {
+				select {
+				case reads <- struct{}{}:
+				default:
+				}
+				return ticks
+			})
+			defer SetIntervalTicker(originalTicker)
+			if tc.initialReadError {
+				mr.SetError("ERR initial read failure")
+			}
+
+			q := queue.NewPriorityQueue(1, false)
+			stop := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go c.StreamRun(q, stop, &wg, &gnmipb.SubscriptionList{
+				Mode: gnmipb.SubscriptionList_STREAM,
+				Subscription: []*gnmipb.Subscription{{
+					Path: path, Mode: gnmipb.SubscriptionMode_ON_CHANGE,
+				}},
+			})
+			defer func() {
+				close(stop)
+				wg.Wait()
+				q.Dispose()
+			}()
+
+			waitFor := func(description string, match func(Value) bool) {
+				t.Helper()
+				deadline := time.After(5 * time.Second)
+				poll := time.NewTicker(10 * time.Millisecond)
+				defer poll.Stop()
+				for {
+					select {
+					case <-deadline:
+						t.Fatalf("timed out waiting for %s", description)
+					case <-poll.C:
+						if q.Empty() {
+							continue
+						}
+						items, err := q.Get(1)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if match(items[0].(Value)) {
+							return
+						}
+					}
+				}
+			}
+			waitForRead := func() {
+				t.Helper()
+				select {
+				case <-reads:
+				case <-time.After(5 * time.Second):
+					t.Fatal("field poller did not finish its read")
+				}
+			}
+			waitFor("subscription sync", func(v Value) bool { return v.GetSyncResponse() })
+			waitForRead()
+			mr.SetError("")
+			// Discard the initial snapshot before testing creation of an empty value.
+			for !q.Empty() {
+				if _, err := q.Get(1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, value := range []string{tc.value, "value2"} {
+				if err := rc.HSet(context.Background(), key, "new_field", value).Err(); err != nil {
+					t.Fatal(err)
+				}
+				ticks <- time.Now()
+				waitForRead()
+				if tc.initialReadError && value == tc.value {
+					if !q.Empty() {
+						t.Fatal("initial read error recovery generated an empty update")
+					}
+					continue
+				}
+				waitFor(fmt.Sprintf("field update %q", value), func(v Value) bool {
+					if v.GetVal() == nil {
+						return false
+					}
+					got, ok := v.GetVal().Value.(*gnmipb.TypedValue_StringVal)
+					return ok && got.StringVal == value
+				})
+			}
+		})
+	}
 }
 
 func TestPopulateDbtablePath(t *testing.T) {
