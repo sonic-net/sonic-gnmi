@@ -1,6 +1,7 @@
 
 import os
 import json
+import shlex
 import time
 import threading, queue
 from utils import gnmi_set, gnmi_get, gnmi_dump, run_cmd
@@ -114,9 +115,9 @@ test_data_checkpoint = [
     ]
 ]
 
-patch_file = '/tmp/gcu.patch'
-config_file = '/tmp/config_db.json.tmp'
-checkpoint_file = '/etc/sonic/config.cp.json'
+patch_file = os.path.join(os.environ.get("TMPDIR", "/tmp"), "gcu.patch")
+config_file = os.path.join(os.environ.get("TMPDIR", "/tmp"), "config_db.json.tmp")
+checkpoint_file = os.path.join(os.environ.get("SONIC_GNMI_CHECKPOINT_DIR", "/etc/sonic"), "config.cp.json")
 
 def create_dir(path):
     isExists = os.path.exists(path)
@@ -568,33 +569,56 @@ class TestGNMIConfigDb:
         assert ret == 0, 'Fail to subscribe: ' + msg
         assert msg.count("bgp_asn") >= cnt+1, 'Invalid result: ' + msg
 
-    def test_gnmi_stream_onchange_03(self):
-        # Init bgp_asn
-        cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn 65100'
+    @pytest.mark.parametrize("timestamp", [False, True])
+    @pytest.mark.parametrize("redis_key,field,field_value", [
+        ("DEVICE_METADATA|localhost", "bgp_asn", None),
+        ("PORT|Ethernet4", "description", "{}"),
+        ("PORT|Ethernet4", "description", '{"state":"up"}'),
+    ])
+    def test_gnmi_stream_onchange_03(self, timestamp, redis_key, field, field_value):
+        # Init field
+        cmd = 'redis-cli -n 4 hset "{}" {} 65100'.format(redis_key, field)
         run_cmd(cmd)
 
         result_queue = queue.Queue()
         cnt = 3
+        path = "/CONFIG_DB/localhost/" + redis_key.replace("|", "/") + "/" + field
+        field_values = [str(i+1000) for i in range(cnt)]
+        if field_value is not None:
+            field_values[0] = field_values[-1] = field_value
+        expected_values = field_values if field_value is None else [field_value]
 
         def worker():
             # Subscribe table field
-            path = "/CONFIG_DB/localhost/DEVICE_METADATA/localhost/bgp_asn"
-            ret, msg = gnmi_subscribe_stream_onchange(path, cnt+1, timeout=10)
+            ret, msg = gnmi_subscribe_stream_onchange(path, cnt+1, timeout=10, timestamp=timestamp)
             result_queue.put((ret, msg))
 
         t = threading.Thread(target=worker)
         t.start()
 
-        # Modify bgp_asn
-        for i in range(cnt):
+        # Modify field
+        for value in field_values:
             time.sleep(0.5)
-            cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn ' + str(i+1000)
+            cmd = 'redis-cli -n 4 hset "{}" {} {}'.format(redis_key, field, shlex.quote(value))
             run_cmd(cmd)
 
         t.join()
         ret, msg = result_queue.get()
         assert ret == 0, 'Fail to subscribe: ' + msg
-        assert "bgp_asn" in msg, 'Invalid result: ' + msg
+        # run_cmd appends stderr after the JSON output.
+        updates, _ = json.JSONDecoder().raw_decode(msg.lstrip())
+        values = []
+        for update in updates:
+            # Sync can emit an empty snapshot before field updates.
+            if not update:
+                continue
+            for element in ["sonic-db"] + path.strip("/").split("/"):
+                update = update[element]
+            if timestamp:
+                assert "timestamp" in update, 'Missing timestamp: ' + msg
+                update = update["value"]
+            values.append(update)
+        assert any(value in values for value in expected_values), 'Missing field values: ' + msg
 
 
 class TestGNMISubscribeOnce:

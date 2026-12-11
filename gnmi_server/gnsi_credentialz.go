@@ -137,7 +137,7 @@ func (srv *GNSICredentialzServer) GetPublicKeys(context.Context, *credz.GetPubli
 // RotateAccountCredentials implements corresponding RPC
 func (srv *GNSICredentialzServer) RotateAccountCredentials(stream credz.Credentialz_RotateAccountCredentialsServer) error {
 	ctx := stream.Context()
-	ctx, err := authenticate(srv.config, ctx, "gnsi", false)
+	ctx, err := authenticate(srv.config, ctx, "gnsi", true)
 	if err != nil {
 		return err
 	}
@@ -239,7 +239,7 @@ func (srv *GNSICredentialzServer) RotateAccountCredentials(stream credz.Credenti
 // RotateHostParameters implements corresponding RPC
 func (srv *GNSICredentialzServer) RotateHostParameters(stream credz.Credentialz_RotateHostParametersServer) error {
 	ctx := stream.Context()
-	ctx, err := authenticate(srv.config, ctx, "gnsi", false)
+	ctx, err := authenticate(srv.config, ctx, "gnsi", true)
 	if err != nil {
 		return err
 	}

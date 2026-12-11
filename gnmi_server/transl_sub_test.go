@@ -69,8 +69,8 @@ func TestTranslSubscribe(t *testing.T) {
 			Mode:         ONCE,
 			Prefix:       strToPath("/"),
 			Subscription: []*gnmipb.Subscription{{Path: strToPath("/openconfig-acl:acl/acl-sets")}}}
-		sub := doSubscribe(t, req, codes.Unimplemented)
-		sub.Verify()
+		sub := doSubscribe(t, req, codes.OK)
+		sub.Verify(client.Sync{})
 	})
 
 	t.Run("origin in path", func(t *testing.T) {
