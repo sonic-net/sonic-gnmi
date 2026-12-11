@@ -5,6 +5,7 @@ load("//tools/bazel:source_files.bzl", "source_files")
 go_library(
     name = "telemetry_lib",
     srcs = ["main.go"],
+    cgo = True,
     importpath = "github.com/sonic-net/sonic-gnmi/cmd/telemetry",
     visibility = ["//visibility:private"],
     deps = [
