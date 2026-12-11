@@ -139,6 +139,7 @@ native_go_test(
         "gnsi_pathz_test.go",
         "gnsi_rotation_authorization_test.go",
         "gnsi_util_test.go",
+        "healthz_security_test.go",
         "handler_test.go",
         "interface_cli_test.go",
         "interface_errors_cli_test.go",
