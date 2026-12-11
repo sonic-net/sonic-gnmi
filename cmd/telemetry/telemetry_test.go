@@ -1496,6 +1496,92 @@ func TestTLSCertAuthDisabledWhenNoCaCert(t *testing.T) {
 	}
 }
 
+func TestTLSCertAuthRequiresUsableTCPAuthentication(t *testing.T) {
+	originalArgs := os.Args
+	originalRefresh := gnmi.JwtRefreshInt
+	originalValid := gnmi.JwtValidInt
+	originalCRL := gnmi.GetCrlExpireDuration()
+	t.Cleanup(func() {
+		os.Args = originalArgs
+		gnmi.JwtRefreshInt = originalRefresh
+		gnmi.JwtValidInt = originalValid
+		gnmi.SetCrlExpireDuration(originalCRL)
+	})
+
+	tests := []struct {
+		name        string
+		authMode    string
+		args        []string
+		wantMethods []string
+		wantErr     bool
+	}{
+		{name: "default TCP", authMode: "cert", wantErr: true},
+		{name: "TCP without UDS", authMode: "cert", args: []string{"-unix_socket", ""}, wantErr: true},
+		{name: "management VRF", authMode: "cert", args: []string{"-gnmi_vrf", "mgmt"}, wantErr: true},
+		{name: "provisioned server keypair", authMode: "cert", args: []string{
+			"-insecure=false", "-server_crt", "server.crt", "-server_key", "server.key",
+		}, wantErr: true},
+		{name: "read only", authMode: "cert", args: []string{"-gnmi_native_write=false", "-gnmi_translib_write=false"}, wantErr: true},
+		{name: "native writes", authMode: "cert", args: []string{"-gnmi_native_write=true", "-gnmi_translib_write=false"}, wantErr: true},
+		{name: "translib writes", authMode: "cert", args: []string{"-gnmi_native_write=false", "-gnmi_translib_write=true"}, wantErr: true},
+		{name: "both write modes", authMode: "cert", args: []string{"-gnmi_native_write=true", "-gnmi_translib_write=true"}, wantErr: true},
+		{name: "UDS only", authMode: "cert", args: []string{"-port", "0"}},
+		{name: "negative TCP port with UDS", authMode: "cert", args: []string{"-port", "-1"}},
+		{name: "configured CA", authMode: "cert", args: []string{"-ca_crt", "test-ca.pem"}, wantMethods: []string{"cert"}},
+		{name: "remaining JWT", authMode: "cert,jwt", wantMethods: []string{"jwt"}},
+		{name: "password", authMode: "password", wantMethods: []string{"password"}},
+		{name: "JWT", authMode: "jwt", wantMethods: []string{"jwt"}},
+		{name: "explicit none", authMode: "none"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			os.Args = append([]string{"cmd", "-port", "8080", "-insecure", "-client_auth", test.authMode}, test.args...)
+			telemetryCfg, cfg, err := setupFlags(flag.NewFlagSet(test.name, flag.ContinueOnError))
+			if test.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "requires --ca_crt") {
+					t.Fatalf("setupFlags() error = %v, want missing-CA error", err)
+				}
+				if telemetryCfg != nil || cfg != nil {
+					t.Fatal("invalid authentication configuration must not return server configuration")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("setupFlags() error = %v", err)
+			}
+			for _, mode := range []string{"cert", "password", "jwt"} {
+				want := false
+				for _, expected := range test.wantMethods {
+					want = want || mode == expected
+				}
+				if cfg.UserAuth.Enabled(mode) != want || telemetryCfg.UserAuth.Enabled(mode) != want {
+					t.Errorf("authentication mode %q enabled = %v, want %v", mode, cfg.UserAuth.Enabled(mode), want)
+				}
+			}
+		})
+	}
+}
+
+func TestRunTelemetryRejectsMissingClientCA(t *testing.T) {
+	originalArgs := os.Args
+	originalRefresh := gnmi.JwtRefreshInt
+	originalValid := gnmi.JwtValidInt
+	originalCRL := gnmi.GetCrlExpireDuration()
+	t.Cleanup(func() {
+		os.Args = originalArgs
+		gnmi.JwtRefreshInt = originalRefresh
+		gnmi.JwtValidInt = originalValid
+		gnmi.SetCrlExpireDuration(originalCRL)
+	})
+	// Stop the original configuration before server initialization in the negative control.
+	t.Setenv("SONIC_GNMI_SHM_KEY", "invalid")
+	os.Args = []string{"telemetry", "-port", "8080", "-insecure", "-allow_no_client_auth", "-client_auth", "cert"}
+	if err := runTelemetry(os.Args); err == nil || !strings.Contains(err.Error(), "requires --ca_crt") {
+		t.Fatalf("runTelemetry() error = %v, want missing-CA error before server initialization", err)
+	}
+}
+
 func TestNoTLSRequiresLoopbackAddress(t *testing.T) {
 	// --noTLS must be rejected unless --bind_address is a loopback address.
 	originalArgs := os.Args
