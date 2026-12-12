@@ -1,0 +1,32 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//tools/bazel:native_test.bzl", "native_go_test")
+load("//tools/bazel:source_files.bzl", "source_files")
+
+go_library(
+    name = "redisconn",
+    srcs = [
+        "provider_native.go",
+        "provider_pure.go",
+    ],
+    importpath = "github.com/sonic-net/sonic-gnmi/internal/adaptors/redisconn",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "@com_github_redis_go_redis_v9//:go-redis",
+        "@sonic_mgmt_common//redisconn",
+    ],
+)
+
+native_go_test(
+    name = "redisconn_test",
+    srcs = [
+        "provider_native_test.go",
+        "provider_pure_test.go",
+    ],
+    embed = [":redisconn"],
+    deps = [
+        "//internal/redisopts",
+        "@com_github_redis_go_redis_v9//:go-redis",
+    ],
+)
+
+source_files()
