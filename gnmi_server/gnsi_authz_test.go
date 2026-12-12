@@ -31,6 +31,24 @@ const (
 	authzTestMetaFile   = "../testdata/gnsi/authz_meta.json"
 )
 
+type authzSendErrorStream struct {
+	grpc.ServerStream
+	ctx     context.Context
+	request *authz.RotateAuthzRequest
+}
+
+func (s *authzSendErrorStream) Context() context.Context {
+	return s.ctx
+}
+
+func (s *authzSendErrorStream) Recv() (*authz.RotateAuthzRequest, error) {
+	return s.request, nil
+}
+
+func (s *authzSendErrorStream) Send(*authz.RotateAuthzResponse) error {
+	return errors.New("simulated authz Send failure")
+}
+
 var authzRotationTestCases = []struct {
 	desc string
 	f    func(ctx context.Context, t *testing.T, sc authz.AuthzClient, s *Server)
@@ -112,59 +130,27 @@ var authzRotationTestCases = []struct {
 	{
 		desc: "RotateStreamSendError",
 		f: func(ctx context.Context, t *testing.T, sc authz.AuthzClient, s *Server) {
-			const testPort = 8081
-			// 0) Create a temporary, separate connection just for this test, as we must close it prematurely.
-			tlsConfig := &tls.Config{InsecureSkipVerify: true}
-			cred := &loginCreds{Username: testUsername, Password: testPassword}
-			opts := []grpc.DialOption{
-				grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),
-				grpc.WithPerRPCCredentials(cred),
-			}
-			targetAddr := fmt.Sprintf("127.0.0.1:%d", testPort)
-
-			conn, err := grpc.Dial(targetAddr, opts...)
-			if err != nil {
-				t.Fatalf("Dialing to %s failed: %v", targetAddr, err)
-			}
-			// NOTE: Defer conn.Close() is NOT used as we close it manually.
-
-			tempClient := authz.NewAuthzClient(conn)
-
-			// Open the streaming RPC.
-			stream, err := tempClient.Rotate(ctx, grpc.EmptyCallOption{})
-			if err != nil {
-				conn.Close()
-				t.Fatal(err.Error())
-			}
-
-			// 1) Send a valid policy upload request. This will cause the server to process it
-			// and attempt to send the response (`stream.Send(resp)`).
-			err = stream.Send(&authz.RotateAuthzRequest{
-				RotateRequest: &authz.RotateAuthzRequest_UploadRequest{
-					UploadRequest: &authz.UploadRequest{
-						Version:   generateVersion(),
-						CreatedOn: generateCreatedOn(),
-						Policy:    authzTestPolicyFileV2,
+			metadata := *s.gnsiAuthz.authzMetadata
+			stream := &authzSendErrorStream{
+				ctx: ctx,
+				request: &authz.RotateAuthzRequest{
+					RotateRequest: &authz.RotateAuthzRequest_UploadRequest{
+						UploadRequest: &authz.UploadRequest{
+							Version:   generateVersion(),
+							CreatedOn: generateCreatedOn(),
+							Policy:    authzTestPolicyFileV2,
+						},
 					},
 				},
-			})
-			if err != nil {
-				conn.Close()
-				t.Fatal(err.Error())
 			}
-
-			// 2) Immediately close the underlying client connection.
-			// This guarantees the server's subsequent stream.Send(resp) will fail with a transport error,
-			// triggering the desired coverage block.
-			if err := conn.Close(); err != nil {
-				t.Fatalf("Failed to close connection: %v", err)
+			// A synchronous Send failure finishes rollback before the fixture resets.
+			if err := s.gnsiAuthz.Rotate(stream); status.Code(err) != codes.Aborted ||
+				!strings.Contains(err.Error(), "simulated authz Send failure") {
+				t.Fatalf("Expected the server's Send failure, got: %v", err)
 			}
-
-			// 3) Attempt to receive confirmation. This call will fail due to the closed connection.
-			// The failure of the server's Send operation (unseen directly by the client)
-			// covers the target lines in the server's Rotate RPC.
-			if _, err := stream.Recv(); err == nil {
-				t.Fatal("Expected an error (connection closed) but received a successful response.")
+			expectPolicyMatch(t, s.config.AuthzPolicyFile, authzTestPolicyFileV1)
+			if *s.gnsiAuthz.authzMetadata != metadata {
+				t.Fatal("Send failure did not restore authorization metadata")
 			}
 		},
 	},
@@ -636,6 +622,10 @@ func TestGnsiAuthzRotation(t *testing.T) {
 			defer conn.Close()
 			sc := authz.NewAuthzClient(conn)
 			tc.f(ctx, t, sc, s)
+			cancel()
+			// Cancellation is observed by the client before server rollback finishes.
+			authzMu.Lock()
+			defer authzMu.Unlock()
 			if err := resetAuthzPolicyFile(s.config); err != nil {
 				t.Errorf("Error when reverting to V1: %v", err)
 			}

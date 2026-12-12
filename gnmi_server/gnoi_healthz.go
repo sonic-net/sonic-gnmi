@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	log "github.com/golang/glog"
@@ -25,6 +26,51 @@ var healthzHostRoot = healthzDefaultHostRoot
 
 func healthzArtifactPath(path string) string {
 	return filepath.Join(healthzHostRoot, path)
+}
+
+func openHealthzArtifact(path string) (*os.File, error) {
+	const allowedDir = "/tmp/dump"
+	relative, err := filepath.Rel(allowedDir, filepath.Clean(path))
+	if err != nil || !filepath.IsAbs(path) || relative == "." || relative == ".." ||
+		strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return nil, status.Error(codes.InvalidArgument, "Invalid artifact path")
+	}
+	directory := healthzArtifactPath(allowedDir)
+	info, err := os.Lstat(directory)
+	if err != nil {
+		return nil, err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || info.Mode().Perm()&0022 != 0 || !ok ||
+		(owner.Uid != 0 && owner.Uid != uint32(os.Geteuid())) {
+		return nil, status.Error(codes.PermissionDenied, "Invalid artifact directory")
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	openedInfo, err := root.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, openedInfo) {
+		return nil, status.Error(codes.PermissionDenied, "Artifact directory changed")
+	}
+	file, err := root.OpenFile(relative, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err = file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		file.Close()
+		return nil, status.Error(codes.InvalidArgument, "Invalid artifact file")
+	}
+	return file, nil
 }
 
 const (
@@ -146,18 +192,15 @@ func getDebugData(p *types.Path) (*healthz.GetResponse, error) {
 	}
 	fmt.Printf("Artifact file path received on Host: %s\n", s)
 
-	// Validate path is within allowed directory
-	allowedDir := "/tmp/dump"
-	cleanPath := filepath.Clean(s)
-	if !strings.HasPrefix(cleanPath, allowedDir) {
-		return nil, status.Errorf(codes.InvalidArgument, "Invalid artifact path")
-	}
-	file_path := healthzArtifactPath(cleanPath)
+	file_path := healthzArtifactPath(s)
 	fmt.Printf("Artifact filepath inside gnmi container: %s\n", file_path)
 
 	// Stream-hash instead of loading entire file
-	f, err := os.Open(file_path)
+	f, err := openHealthzArtifact(s)
 	if err != nil {
+		if _, ok := status.FromError(err); ok {
+			return nil, err
+		}
 		return nil, status.Errorf(codes.Internal, "Error: [%v]", err)
 	}
 	defer f.Close()
@@ -223,15 +266,13 @@ func (srv *HealthzServer) Artifact(req *healthz.ArtifactRequest, stream healthz.
 	}
 	log.V(1).Infof("Artifact RPC Get request ID: %+v", req.GetId())
 	file := req.GetId()
-	allowedDir := "/tmp/dump"
-	cleanPath := filepath.Clean(file)
-	if !strings.HasPrefix(cleanPath, allowedDir) {
-		return status.Errorf(codes.InvalidArgument, "Invalid artifact path")
-	}
-	file_path := healthzArtifactPath(cleanPath)
+	file_path := healthzArtifactPath(file)
 
-	f, err := os.Open(file_path)
+	f, err := openHealthzArtifact(file)
 	if err != nil {
+		if _, ok := status.FromError(err); ok {
+			return err
+		}
 		if os.IsNotExist(err) {
 			return status.Errorf(codes.NotFound, "File not found: %v", err)
 		}
@@ -311,7 +352,7 @@ func (srv *HealthzServer) Artifact(req *healthz.ArtifactRequest, stream healthz.
 // Acknowledge implements the corresponding RPC.
 func (srv *HealthzServer) Acknowledge(ctx context.Context, req *healthz.AcknowledgeRequest) (*healthz.AcknowledgeResponse, error) {
 	log.V(1).Infof("Acknowledge RPC Get request ID: %+v", req.GetId())
-	ctx, err := authenticate(srv.config, ctx, "gnoi", false)
+	_, err := authenticate(srv.config, ctx, "gnoi", true)
 	if err != nil {
 		log.Errorf("Healthz.Acknowledge authentication failed: %v", err)
 		return nil, err
