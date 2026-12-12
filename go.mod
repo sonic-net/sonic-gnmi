@@ -3,7 +3,7 @@ module github.com/sonic-net/sonic-gnmi
 go 1.26.0
 
 require (
-	github.com/Azure/sonic-mgmt-common v0.0.0-20261118214341-151344241c54
+	github.com/Azure/sonic-mgmt-common v0.0.0-20261212003906-ae71b6861b67
 	github.com/Workiva/go-datastructures v1.1.8
 	github.com/agiledragon/gomonkey/v2 v2.14.4
 	github.com/alicebob/miniredis/v2 v2.41.0
@@ -31,8 +31,8 @@ require (
 	github.com/pkg/sftp v1.13.13
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/term v0.48.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/grpc/security/advancedtls v1.0.0
@@ -58,7 +58,6 @@ require (
 	github.com/envoyproxy/go-control-plane/envoy v1.39.1-0.20260819172001-e6e3fd93e4be // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.6 // indirect
-	github.com/go-redis/redis/v7 v7.4.1 // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/openconfig/goyang v0.0.0-20200309174518-a00bece872fc // indirect

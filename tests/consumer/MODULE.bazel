@@ -1,7 +1,7 @@
 module(name = "gnmi_external_consumer")
 
 bazel_dep(name = "sonic-gnmi", version = "0.1.1-f611d2cbd20930c0d8c8c666706d39eda524e558", repo_name = "sonic_gnmi")
-bazel_dep(name = "sonic-mgmt-common", version = "1.0.2-68bfd75e9034ac0981c0f431b54cf8a9a868a2ca", repo_name = "sonic_mgmt_common")
+bazel_dep(name = "sonic-mgmt-common", version = "1.0.2-ae71b6861b675ce7b524315a419b4e83d3caa0dc", repo_name = "sonic_mgmt_common")
 bazel_dep(name = "sonic-swss-common", version = "0.0.8-2a4ddd070edb719f2e969a880a5cfff711e64e72", repo_name = "sonic_swss_common")
 bazel_dep(name = "sonic-build-infra", version = "0.0.45-77ef625a4ddafc8cdc15f3cc6aee31eabac8a5de", repo_name = "sonic_build_infra")
 bazel_dep(name = "gazelle", version = "0.54.0.sonic.2")

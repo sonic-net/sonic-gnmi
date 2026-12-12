@@ -8,6 +8,7 @@ go_library(
     importpath = "github.com/sonic-net/sonic-gnmi/internal/redisopts",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/adaptors/redisconn",
         "@com_github_golang_glog//:glog",
         "@com_github_redis_go_redis_v9//:go-redis",
     ],
