@@ -6,7 +6,9 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"net"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -36,5 +38,25 @@ func TestNewPreservesSuppliedTLSWithDefaultDialer(t *testing.T) {
 	}
 	if options.TLSConfig != config || config.ServerName != "" || config.RootCAs != roots {
 		t.Fatal("the caller's TLS settings changed")
+	}
+}
+
+func TestNewDialsSelectedUnixSocket(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "redis.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	options := redisopts.New(redis.Options{Network: "unix", Addr: socket, DialTimeout: time.Second})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	connection, err := options.Dialer(ctx, "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if connection.RemoteAddr().String() != socket {
+		t.Fatalf("connected to %s, want %s", connection.RemoteAddr(), socket)
 	}
 }

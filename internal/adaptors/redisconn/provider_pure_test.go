@@ -29,3 +29,14 @@ func TestPureDialerRejectsConnectionsBeforeCallingExistingDialer(t *testing.T) {
 		})
 	}
 }
+
+func TestPureDialerPreservesContextCancellation(t *testing.T) {
+	options := &redis.Options{}
+	Apply(options)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	connection, err := options.Dialer(ctx, "unix", "unused")
+	if connection != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled dial: conn=%v err=%v", connection, err)
+	}
+}
