@@ -12,6 +12,7 @@ load("//tools/bazel:source_files.bzl", "source_files")
 # gazelle:proto disable_global
 # gazelle:build_tags gnmi_translib_write,gnmi_native_write
 # gazelle:resolve go github.com/sonic-net/sonic-gnmi/swsscommon @sonic_swss_common//goext:swsscommon
+# gazelle:resolve go github.com/Azure/sonic-mgmt-common/redisconn @sonic_mgmt_common//redisconn
 # gazelle:resolve go github.com/Azure/sonic-mgmt-common/translib @sonic_mgmt_common//translib
 # gazelle:resolve go github.com/Azure/sonic-mgmt-common/translib/db @sonic_mgmt_common//translib/db
 # gazelle:resolve go github.com/Azure/sonic-mgmt-common/translib/path @sonic_mgmt_common//translib/path
@@ -74,6 +75,7 @@ filegroup(
         "//gnoi_client/utils:owner_source_files",
         "//gnoi_yang:owner_source_files",
         "//internal/adaptors/dbconfig:owner_source_files",
+        "//internal/adaptors/redisconn:owner_source_files",
         "//internal/authentication:owner_source_files",
         "//internal/localredis:owner_source_files",
         "//internal/diskspace:owner_source_files",
