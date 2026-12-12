@@ -3,29 +3,19 @@ From: Jipanyang <jipan.yang@alibaba-inc.com>
 Date: Sat, 18 Aug 2018 00:00:00 +0000
 Subject: [PATCH] Used local gnmi client update to avoid json (value.ToScalar()) parsing issue
 
----
- vendor/github.com/openconfig/gnmi/client/gnmi/client.go  | 13 +++-
- vendor/github.com/openconfig/gnmi/value/value.go		  | 2 +
- 2 files changed, 49 insertions(+), 2 deletions(-)
 
 diff --git a/vendor/github.com/openconfig/gnmi/client/gnmi/client.go b/vendor/github.com/openconfig/gnmi/client/gnmi/client.go
-index 81a8704..ca0a383 100644
---- a/vendor/github.com//openconfig/gnmi/client/gnmi/client.go	2018-8-17 14:03:29.839103602 -0800
-+++ b/vendor/github.com//openconfig/gnmi/client/gnmi/client.go	2018-8-18 13:48:49.226145599 -0700
+--- a/vendor/github.com/openconfig/gnmi/client/gnmi/client.go
++++ b/vendor/github.com/openconfig/gnmi/client/gnmi/client.go
 @@ -37,7 +37,6 @@
+ 	"github.com/openconfig/ygot/ygot"
  	"github.com/openconfig/gnmi/client"
- 	"github.com/openconfig/gnmi/client/grpcutil"
  	"github.com/openconfig/gnmi/path"
 -	"github.com/openconfig/gnmi/value"
  
  	gpb "github.com/openconfig/gnmi/proto/gnmi"
  )
-@@ -257,11 +256,58 @@
- 		if err != nil {
- 			return nil, fmt.Errorf("invalid query path %q: %v", qq, err)
- 		}
- 		s.Subscribe.Subscription = append(s.Subscribe.Subscription, &gpb.Subscription{Path: pp, Mode: q.Streaming_type, SampleInterval: q.Streaming_sample_int, HeartbeatInterval: q.Heartbeat_int, SuppressRedundant: q.Suppress_redundant})
- 	}
+@@ -275,6 +274,53 @@
  	return &gpb.SubscribeRequest{Request: s}, nil
  }
  
@@ -79,25 +69,31 @@ index 81a8704..ca0a383 100644
  func noti(prefix []string, pp *gpb.Path, ts time.Time, u *gpb.Update) (client.Notification, error) {
  	sp := path.ToStrings(pp, false)
  	// Make a full new copy of prefix + u.Path to avoid any reuse of underlying
-@@ -274,7 +320,7 @@
+@@ -287,7 +333,7 @@
  		return client.Delete{Path: p, TS: ts}, nil
  	}
  	if u.Val != nil {
 -		val, err := value.ToScalar(u.Val)
 +		val, err := toScalar(u.Val)
  		if err != nil {
- 			return nil, err
+ 			return nil, fmt.Errorf("failed to decode %s: %v", p, err)
  		}
- 
 diff --git a/vendor/github.com/openconfig/gnmi/value/value.go b/vendor/github.com/openconfig/gnmi/value/value.go
-index e851a4b..6e79264 100644
---- a/vendor/github.com/openconfig/gnmi/value/value.go	2018-8-17 14:03:29.847103498 -0800
-+++ b/vendor/github.com/openconfig/gnmi/value/value.go	2018-8-18 13:48:49.234145530 -0700
-@@ -117,6 +117,8 @@
- 		i = ss
- 	case *pb.TypedValue_BytesVal:
- 		i = tv.GetBytesVal()
-+	case *pb.TypedValue_JsonIetfVal:
+--- a/vendor/github.com/openconfig/gnmi/value/value.go
++++ b/vendor/github.com/openconfig/gnmi/value/value.go
+@@ -139,15 +139,7 @@
+ 		}
+ 		return uVal, nil
+ 	case *gpb.TypedValue_JsonIetfVal:
+-		v := tv.GetJsonIetfVal()
+-		if err := json.Unmarshal(v, &i); err != nil {
+-			return nil, err
+-		}
+-		uVal := DeprecatedScalar{
+-			Message: "Deprecated TypedValue_JsonIetfVal",
+-			Value:   i,
+-		}
+-		return uVal, nil
 +		i = string(tv.GetJsonIetfVal())
  	default:
  		return nil, fmt.Errorf("non-scalar type %+v", tv.Value)

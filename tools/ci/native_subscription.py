@@ -15,6 +15,9 @@ import time
 
 
 CASE = "TestClientCountersAreSafeDuringClose"
+# The versions Common's ygot and goyang patches target; the Makefile pins the same.
+PINNED_GO_MODULES = [("github.com/openconfig/ygot", "v0.7.1"),
+                     ("github.com/openconfig/goyang", "v0.0.0-20200309174518-a00bece872fc")]
 LIBNL_RUNTIME_TARGETS = ["@libnl3//:libnl-3_pkg", "@libnl3//:libnl-route-3_pkg",
                          "@libnl3//:libnl-nf-3_pkg"]
 
@@ -219,13 +222,13 @@ def main():
                     path.chmod(path.stat().st_mode | 0o200)
         # The native go-deps recipe tidies after installing its generated inputs.
         # Keep those dependency-only edits in this private exact-source snapshot.
-        run(["go", "mod", "edit", "-replace=github.com/Azure/sonic-mgmt-common=" + str(native_mgmt)],
+        run(["go", "mod", "edit", "-replace=github.com/Azure/sonic-mgmt-common=" + str(native_mgmt),
+             *("-replace=" + module + "=" + module + "@" + version for module, version in PINNED_GO_MODULES)],
             cwd=tested, env=environment)
         run(["go", "mod", "tidy"], cwd=tested, env=environment, log=evidence / "tidy.log")
         run(["go", "mod", "vendor"], cwd=tested, env=environment, log=evidence / "vendor.log")
         # Match native go-deps: retain module files omitted from ordinary vendor.
-        for module, version in [("github.com/openconfig/ygot", "v0.7.1"),
-                                ("github.com/openconfig/goyang", "v0.0.0-20200309174518-a00bece872fc")]:
+        for module, version in PINNED_GO_MODULES:
             downloaded = json.loads(run(["go", "mod", "download", "-json", module + "@" + version],
                                         cwd=tested, env=environment).stdout)
             shutil.copytree(downloaded["Dir"], vendor / module, dirs_exist_ok=True)

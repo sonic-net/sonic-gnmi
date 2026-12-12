@@ -38,5 +38,5 @@ diff --git a/proto/gnmi_ext/BUILD.bazel b/proto/gnmi_ext/BUILD.bazel
 +    import_prefix = "github.com/openconfig/gnmi",
 +    strip_import_prefix = "/",
 +    visibility = ["//visibility:public"],
-+    deps = [],
++    deps = ["@com_google_protobuf//:duration_proto"],
 +)

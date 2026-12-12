@@ -1,6 +1,6 @@
-patch--- ./github.com/openconfig/gnmi/client/gnmi/client.go	2019-11-22 14:03:29.839103602 -0800
-+++ ./github.com/openconfig/gnmi/client/gnmi/client.go	2019-10-11 13:48:49.226145599 -0700
-@@ -246,7 +246,7 @@
+--- ./github.com/openconfig/gnmi/client/gnmi/client.go
++++ ./github.com/openconfig/gnmi/client/gnmi/client.go
+@@ -258,7 +258,7 @@
  	s := &gpb.SubscribeRequest_Subscribe{
  		Subscribe: &gpb.SubscriptionList{
  			Mode:   getType(q.Type),
@@ -9,21 +9,26 @@ patch--- ./github.com/openconfig/gnmi/client/gnmi/client.go	2019-11-22 14:03:29.
  		},
  	}
  	if q.UpdatesOnly {
-@@ -257,7 +257,7 @@
+@@ -269,7 +269,7 @@
  		if err != nil {
  			return nil, fmt.Errorf("invalid query path %q: %v", qq, err)
  		}
 -		s.Subscribe.Subscription = append(s.Subscribe.Subscription, &gpb.Subscription{Path: pp})
 +		s.Subscribe.Subscription = append(s.Subscribe.Subscription, &gpb.Subscription{Path: pp, Mode: q.Streaming_type, SampleInterval: q.Streaming_sample_int, HeartbeatInterval: q.Heartbeat_int, SuppressRedundant: q.Suppress_redundant})
  	}
+ 	s.Subscribe.Encoding = q.Encoding
  	return &gpb.SubscribeRequest{Request: s}, nil
- }
---- ./github.com/openconfig/gnmi/cmd/gnmi_cli/gnmi_cli.go	2019-11-22 14:03:29.839103602 -0800
-+++ ./github.com/openconfig/gnmi/cmd/gnmi_cli/gnmi_cli.go	2019-11-21 09:30:52.453893674 -0800
-@@ -76,6 +76,11 @@
- 	caCert     = flag.String("ca_crt", "", "CA certificate file. Used to verify server TLS certificate.")
- 	clientCert = flag.String("client_crt", "", "Client certificate file. Used for client certificate-based authentication.")
- 	clientKey  = flag.String("client_key", "", "Client private key file. Used for client certificate-based authentication.")
+--- ./github.com/openconfig/gnmi/cmd/gnmi_cli/gnmi_cli.go
++++ ./github.com/openconfig/gnmi/cmd/gnmi_cli/gnmi_cli.go
+@@ -76,10 +76,15 @@
+ 	withPerRPCAuth   = flag.Bool("with_per_rpc_auth", false, "Use per RPC auth.")
+ 
+ 	// Certificate files.
+-	insecureFlag = flag.Bool("insecure", false, "use insecure GRPC connection.")
++	insecureFlag = flag.Bool("notls", false, "use insecure GRPC connection.")
+ 	caCert       = flag.String("ca_crt", "", "CA certificate file. Used to verify server TLS certificate.")
+ 	clientCert   = flag.String("client_crt", "", "Client certificate file. Used for client certificate-based authentication.")
+ 	clientKey    = flag.String("client_key", "", "Client private key file. Used for client certificate-based authentication.")
 +	//Subscribe Options
 +	streaming_type = flag.String("streaming_type", "TARGET_DEFINED", "One of TARGET_DEFINED, ON_CHANGE or SAMPLE")
 +	streaming_sample_int = flag.Uint("streaming_sample_interval", 0, "Streaming sample inteval seconds, 0 means lowest supported.")
@@ -32,7 +37,7 @@ patch--- ./github.com/openconfig/gnmi/client/gnmi/client.go	2019-11-22 14:03:29.
  )
  
  func init() {
-@@ -93,6 +98,7 @@
+@@ -97,6 +102,7 @@
  	flag.StringVar(&cfg.DisplayIndent, "display_indent", "  ", "Output line, per nesting-level indent.")
  	flag.StringVar(&cfg.DisplayType, "display_type", "group", "Display output type (g, group, s, single, p, proto).")
  	flag.StringVar(&q.Target, "target", "", "Name of the gNMI target.")
@@ -40,7 +45,25 @@ patch--- ./github.com/openconfig/gnmi/client/gnmi/client.go	2019-11-22 14:03:29.
  	flag.DurationVar(&q.Timeout, "timeout", 30*time.Second, "Terminate query if no RPC is established within the timeout duration.")
  	flag.StringVar(&cfg.Timestamp, "timestamp", "", "Specify timestamp formatting in output.  One of (<empty string>, on, raw, <FORMAT>) where <empty string> is disabled, on is human readable, raw is int64 nanos since epoch, and <FORMAT> is according to golang time.Format(<FORMAT>)")
  	flag.BoolVar(&cfg.DisplaySize, "display_size", false, "Display the total size of query response.")
-@@ -278,6 +284,22 @@
+@@ -106,6 +112,7 @@
+ 	flag.BoolVar(&cfg.FilterUpdates, "filter_updates", false, "Filter out update results. Works with single display type only.")
+ 	flag.StringVar(&q.TLS.ServerName, "server_name", "", "When set, CLI will use this hostname to verify server certificate during TLS handshake.")
+ 	flag.BoolVar(&q.TLS.InsecureSkipVerify, "tls_skip_verify", false, "When set, CLI will not verify the server certificate during TLS handshake.")
++	flag.BoolVar(&q.TLS.InsecureSkipVerify, "insecure", false, "When set, CLI will not verify the server certificate during TLS handshake.")
+ 
+ 	// Shortcut flags that can be used in place of the longform flags above.
+ 	flag.Var(queryAddr, "a", "Short for address.")
+@@ -191,8 +198,7 @@
+ 		err = executeSubscribe(ctx)
+ 	}
+ 	if err != nil {
+-		cfg.Display([]byte(fmt.Sprintf("%v", err)))
+-		os.Exit(1)
++		log.Error(err)
+ 	}
+ }
+ 
+@@ -312,6 +318,22 @@
  	if len(*queryFlag) == 0 {
  		return errors.New("--query must be set")
  	}
@@ -63,9 +86,9 @@ patch--- ./github.com/openconfig/gnmi/client/gnmi/client.go	2019-11-22 14:03:29.
  	for _, path := range *queryFlag {
  		query, err := parseQuery(path, cfg.Delimiter)
  		if err != nil {
---- ./github.com/openconfig/gnmi/client/query.go	2019-11-22 14:03:29.839103602 -0800
-+++ ./github.com/openconfig/gnmi/client/query.go	2019-10-11 13:48:49.226145599 -0700
-@@ -131,6 +131,8 @@
+--- ./github.com/openconfig/gnmi/client/query.go
++++ ./github.com/openconfig/gnmi/client/query.go
+@@ -139,6 +139,8 @@
  	// clients will only handle the first element.
  	Addrs         []string
  	AddressChains [][]string
@@ -74,10 +97,10 @@ patch--- ./github.com/openconfig/gnmi/client/gnmi/client.go	2019-11-22 14:03:29.
  	// Target is the target of the query.  Maybe empty if the query is performed
  	// against an end target vs. a collector.
  	Target string
-@@ -172,6 +174,10 @@
- 	// SubReq is an optional field. If not nil, gnmi client implementation uses
- 	// it rather than generating from client.Query while sending gnmi Subscribe RPC.
- 	SubReq *gpb.SubscribeRequest
+@@ -184,6 +186,10 @@
+ 	TunnelConn *tunnel.Conn
+ 	// Encoding is the subscription response encoding value.
+ 	Encoding gpb.Encoding
 +	Streaming_type gpb.SubscriptionMode
 +	Streaming_sample_int uint64
 +	Heartbeat_int uint64
@@ -85,3 +108,26 @@ patch--- ./github.com/openconfig/gnmi/client/gnmi/client.go	2019-11-22 14:03:29.
  }
  
  // Destination extracts a Destination instance out of Query fields.
+--- ./github.com/openconfig/gnmi/cli/cli.go
++++ ./github.com/openconfig/gnmi/cli/cli.go
+@@ -20,6 +20,7 @@
+ import (
+ 	"bytes"
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"sort"
+@@ -370,7 +371,11 @@
+ type pathmap map[string]interface{}
+ 
+ func (m pathmap) display(prefix, indent string) []byte {
+-	return []byte(prefix + m.str(prefix, indent, ""))
++	result, err := json.MarshalIndent(m, prefix, indent)
++	if err != nil {
++		return []byte(fmt.Sprintf("Error: failed to marshal result: %v", err))
++	}
++	return result
+ }
+ 
+ func valStr(val interface{}, prefix, indent, curindent string) string {

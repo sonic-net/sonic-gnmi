@@ -87,6 +87,11 @@ $(GO_DEPS): go.mod $(PATCHES) swsscommon_wrap $(GNOI_YANG)
 	@if [ -d $(MGMT_COMMON_DIR) ]; then \
 	   $(GO) mod edit -replace github.com/Azure/sonic-mgmt-common=$(MGMT_COMMON_DIR); \
 	 fi
+	@# sonic-mgmt-common's ygot.patch and goyang.patch, like MODULE.bazel's openconfig_ygot and
+	@# openconfig_goyang, target these versions. Pinned here, not in go.mod, because a go.mod
+	@# replace makes Gazelle bypass those bazel_deps.
+	$(GO) mod edit -replace github.com/openconfig/ygot=github.com/openconfig/ygot@v0.7.1 \
+		-replace github.com/openconfig/goyang=github.com/openconfig/goyang@v0.0.0-20200309174518-a00bece872fc
 	@GO_MOD_VER=$$(sed -n 's/^go //p' go.mod) && \
 	 GO_CUR_VER=$$($(GO) env GOVERSION | sed 's/go//') && \
 	 if printf '%s\n' "$$GO_MOD_VER" "$$GO_CUR_VER" | sort -V | head -1 | grep -qx "$$GO_MOD_VER"; then \
