@@ -4,6 +4,11 @@
 // depends on golang.org/x/term. Since this import is only added by a post-vendor
 // patch (not present in the original source), go mod tidy would otherwise strip
 // golang.org/x/term from go.mod.
+// gnmi_cli also needs github.com/openconfig/gnmi/cli, which the Makefile copies
+// into vendor; it imports txtpbfmt/parser, which go mod vendor would otherwise omit.
 package tools
 
-import _ "golang.org/x/term"
+import (
+	_ "github.com/protocolbuffers/txtpbfmt/parser"
+	_ "golang.org/x/term"
+)
