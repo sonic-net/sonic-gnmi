@@ -1,6 +1,8 @@
 package interceptors
 
 import (
+	"context"
+
 	log "github.com/golang/glog"
 	"github.com/sonic-net/sonic-gnmi/pkg/interceptors/dpuproxy"
 	"google.golang.org/grpc"
@@ -15,7 +17,7 @@ type ServerChain struct {
 // NewServerChain creates a complete interceptor chain for the gNMI server.
 // It includes RPC completion logging and DPU proxying with Redis-based DPU resolution.
 // Returns the chain and a cleanup function that must be called during shutdown.
-func NewServerChain() (*ServerChain, error) {
+func NewServerChain(authorizeForward func(context.Context, bool) (context.Context, error)) (*ServerChain, error) {
 	// Create Redis clients for DPU info resolution from both StateDB and ConfigDB
 	stateRedisClient := dpuproxy.NewRedisClient(dpuproxy.DefaultRedisSocket, dpuproxy.StateDB)
 	stateRedisAdapter := dpuproxy.NewGoRedisAdapter(stateRedisClient)
@@ -26,6 +28,7 @@ func NewServerChain() (*ServerChain, error) {
 	// Create DPU resolver and proxy
 	dpuResolver := dpuproxy.NewDPUResolver(stateRedisAdapter, configRedisAdapter)
 	dpuProxy := dpuproxy.NewDPUProxy(dpuResolver)
+	dpuProxy.AuthorizeForward = authorizeForward
 	dpuproxy.SetDefaultProxy(dpuProxy)
 
 	sink := lineSink(func(line string) error {
@@ -69,8 +72,8 @@ func NewServerChain() (*ServerChain, error) {
 // GetServerOptions returns gRPC server options with all interceptors configured.
 func (sc *ServerChain) GetServerOptions() []grpc.ServerOption {
 	return []grpc.ServerOption{
-		grpc.UnaryInterceptor(sc.chain.UnaryInterceptor()),
-		grpc.StreamInterceptor(sc.chain.StreamInterceptor()),
+		grpc.ChainUnaryInterceptor(sc.chain.UnaryInterceptor()),
+		grpc.ChainStreamInterceptor(sc.chain.StreamInterceptor()),
 	}
 }
 

@@ -186,8 +186,18 @@ unauthenticated for RPCs that permit it; noTLS does not implicitly select it.
 UDS File.Stat and File.Get continue to rely on socket directory and socket
 permissions instead of application credentials.
 
-This startup change does not add authentication or authorization to directly
-forwarded DPU RPCs; DPU proxy behavior is unchanged.
+### Direct DPU forwarding authorization
+
+Directly forwarded gNOI RPCs authenticate and authorize before DPU resolution,
+connection probes, or backend calls. TCP forwarding requires application
+authentication even with `--client_auth none`. Time and OS.Verify require
+`gnoi_readonly` or `gnoi_readwrite`; OS.Activate, File.Put, and System.SetPackage
+require `gnoi_readwrite`. Missing roles and `gnoi_noaccess` are denied.
+The configured global Authz policy also runs before forwarding.
+
+UDS forwarding retains filesystem-permission authorization. Locally handled
+and non-DPU RPCs retain their existing handler authorization. This does not
+change backend TLS trust or relay client credentials to the DPU.
 
 ## GetRequest/GetResponse
 The [gnmi_get](https://github.com/jipanyang/gnxi/tree/master/gnmi_get) tool may be used.
