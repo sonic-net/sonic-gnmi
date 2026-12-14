@@ -223,7 +223,7 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 		AuthzMetaFile:         fs.String("authz_meta", "/keys/authz-version.json", "authz policy metadata JSON file"),
 		AuthPolicyEnabled:     fs.Bool("authz_policy_enabled", false, "Enable authz policy. Require insecure flag to be false."),
 		AuthzPolicyFile:       fs.String("authorization_policy_file", "/keys/authorization_policy.json", "Full path name of the JSON authorization policy file."),
-		MaxConcurrentStreams:  fs.Int("max_concurrent_streams", 8, "Maximum concurrent HTTP/2 streams (RPCs) per client connection; further RPCs wait client-side for a free slot. 0 means unlimited"),
+		MaxConcurrentStreams:  fs.Int("max_concurrent_streams", 0, "Maximum concurrent HTTP/2 streams (RPCs) per client connection; further RPCs wait client-side for a free slot. 0 means unlimited"),
 		MaxRecvMsgSize:        fs.Int("max_recv_msg_size", 4*1024*1024, "Maximum message size in bytes that the server can receive"),
 		MaxSendMsgSize:        fs.Int("max_send_msg_size", 4*1024*1024, "Maximum message size in bytes that the server can send"),
 		PathsBlacklistFile:    fs.String("paths_blacklist", "", "File with blacklisted gNMI paths, one 'TARGET PATH' entry per line. Requests referencing these paths are rejected. Empty disables the blacklist."),
