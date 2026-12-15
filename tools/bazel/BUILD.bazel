@@ -1,6 +1,7 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_distroless//distroless:defs.bzl", "flatten")
 load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_test.bzl", "py_test")
 load("//tools/bazel:source_files.bzl", "source_files")
 
 package(default_visibility = ["//visibility:public"])
@@ -10,13 +11,18 @@ py_binary(
     srcs = ["generate_yang.py"],
 )
 
-# pyang 2.4 ships its CLI as a wheel script, not a Python module entry point.
-# Extract that exact upstream script with the registered BSD tar toolchain.
+# Older pyang wheels install a script; newer wheels expose a module entry point.
 genrule(
     name = "pyang_cli",
     srcs = ["@mgmt_pip//pyang:whl"],
     outs = ["pyang_cli.py"],
-    cmd = '"$(BSDTAR_BIN)" -xOf "$(location @mgmt_pip//pyang:whl)" pyang-2.4.0.data/scripts/pyang > "$@"',
+    cmd = """
+if "$(BSDTAR_BIN)" -tf "$(location @mgmt_pip//pyang:whl)" | grep -Fx 'pyang/scripts/pyang_tool.py' > /dev/null; then
+    printf '%s\\n' 'from pyang.scripts.pyang_tool import run' 'raise SystemExit(run())' > "$@"
+else
+    "$(BSDTAR_BIN)" -xOf "$(location @mgmt_pip//pyang:whl)" 'pyang-*.data/scripts/pyang' > "$@"
+fi
+""",
     toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
 )
 
@@ -29,6 +35,14 @@ py_binary(
         "@mgmt_pip//pyang",
         "@mgmt_pip//setuptools",
     ],
+)
+
+py_test(
+    name = "pyang_cli_test",
+    size = "small",
+    srcs = ["pyang_cli_test.py"],
+    args = ["$(location :pyang)"],
+    data = [":pyang"],
 )
 
 exports_files([
