@@ -1,4 +1,4 @@
-"""Exercise the CLI generated from the selected pyang wheel."""
+"""Exercise the generated pyang CLI through its Bazel-only test target."""
 from pathlib import Path
 import subprocess
 import sys

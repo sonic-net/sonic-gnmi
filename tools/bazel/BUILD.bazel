@@ -40,9 +40,10 @@ py_binary(
 py_test(
     name = "pyang_cli_test",
     size = "small",
-    srcs = ["pyang_cli_test.py"],
+    srcs = ["check_pyang_cli.py"],
     args = ["$(location :pyang)"],
     data = [":pyang"],
+    main = "check_pyang_cli.py",
 )
 
 exports_files([
