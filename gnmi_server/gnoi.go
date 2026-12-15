@@ -250,7 +250,7 @@ func (srv *Server) ImageDefault(ctx context.Context, req *spb.ImageDefaultReques
 }
 
 // ConfigSave persists the running configuration to the SONiC startup config
-// file (defaultConfigDBPath) via the host service `config.save` D-Bus method.
+// file (defaultConfigDBPath) through the host service `config.save` D-Bus method.
 func (srv *Server) ConfigSave(ctx context.Context, req *spb.ConfigSaveRequest) (*spb.ConfigSaveResponse, error) {
 	_, err := authenticate(srv.config, ctx, "gnoi", true)
 	if err != nil {
