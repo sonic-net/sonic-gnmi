@@ -72,7 +72,12 @@ System telemetry in SONiC supports both dial-in mode and dial-out mode. The DB c
 # Get and Set audit records
 
 One outer gRPC completion interceptor emits one version 2 `RPC_COMPLETION`
-record for each allowed RPC. The unified record contains `v`, `type`, `method`, `peer_type`,
+record for each RPC admitted by the logging rate policy, including authorization
+denials. Execution order is completion logger, global Authz policy (when enabled),
+DPU forwarding authorization/proxy, then the local handler if not forwarded.
+`ServerChain.GetServerOptions` reserves gRPC's single unary/stream interceptor
+slots for logging; additional interceptors must use the chained options.
+The unified record contains `v`, `type`, `method`, `peer_type`,
 `peer`, `principal`, `auth_type`, `path`, `code`, `duration_ms`, and
 `suppressed`. `principal`, `auth_type`, and `path` use empty defaults.
 

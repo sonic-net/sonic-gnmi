@@ -35,7 +35,10 @@ native_go_test(
     embed = [":interceptors"],
     deps = [
         "@com_github_openconfig_gnmi//proto/gnmi",
+        "@com_github_openconfig_gnoi//file",
+        "@com_github_openconfig_gnoi//system",
         "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//authz",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//credentials",
         "@org_golang_google_grpc//credentials/insecure",

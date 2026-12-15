@@ -10,6 +10,7 @@ import (
 
 // ServerChain represents a configured interceptor chain with cleanup capabilities.
 type ServerChain struct {
+	logger  *rpcCompletionLogger
 	chain   *Chain
 	cleanup func() error
 }
@@ -36,8 +37,7 @@ func NewServerChain(authorizeForward func(context.Context, bool) (context.Contex
 		return nil
 	})
 
-	// Keep completion logging outside the DPU proxy so it records forwarded and rejected RPCs.
-	chain := NewChain(newRPCCompletionLogger(sink), dpuProxy)
+	chain := NewChain(dpuProxy)
 
 	// Create cleanup function to close Redis clients
 	cleanup := func() error {
@@ -64,14 +64,21 @@ func NewServerChain(authorizeForward func(context.Context, bool) (context.Contex
 	}
 
 	return &ServerChain{
+		logger:  newRPCCompletionLogger(sink),
 		chain:   chain,
 		cleanup: cleanup,
 	}, nil
 }
 
 // GetServerOptions returns gRPC server options with all interceptors configured.
+// It reserves the single unary/stream interceptor slots for completion logging;
+// callers adding interceptors must use grpc.Chain*Interceptor options.
 func (sc *ServerChain) GetServerOptions() []grpc.ServerOption {
 	return []grpc.ServerOption{
+		// gRPC runs single interceptors before all chained interceptors, including
+		// the global Authz policy prepended by NewServer.
+		grpc.UnaryInterceptor(sc.logger.UnaryInterceptor()),
+		grpc.StreamInterceptor(sc.logger.StreamInterceptor()),
 		grpc.ChainUnaryInterceptor(sc.chain.UnaryInterceptor()),
 		grpc.ChainStreamInterceptor(sc.chain.StreamInterceptor()),
 	}
