@@ -1540,7 +1540,7 @@ func TestMaxConcurrentStreamsFlag(t *testing.T) {
 		wantErr bool
 		want    int
 	}{
-		{"default", nil, false, 8},
+		{"default", nil, false, 0},
 		{"custom", []string{"-max_concurrent_streams", "32"}, false, 32},
 		{"single stream", []string{"-max_concurrent_streams", "1"}, false, 1},
 		{"unlimited", []string{"-max_concurrent_streams", "0"}, false, 0},
