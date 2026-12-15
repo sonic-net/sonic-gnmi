@@ -1,5 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
-load("//tools/bazel:native_test.bzl", "native_go_test")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//tools/bazel:source_files.bzl", "source_files")
 
 go_library(
@@ -12,7 +11,7 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
-native_go_test(
+go_test(
     name = "exec_test",
     srcs = [
         "command_test.go",
