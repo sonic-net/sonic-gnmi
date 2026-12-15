@@ -12,7 +12,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"os/user"
-	"strings"
 	"time"
 )
 
@@ -281,7 +280,7 @@ func (srv *Server) ConfigReload(ctx context.Context, req *spb.ConfigReloadReques
 	}
 
 	cfg := req.GetInput().GetConfigJson()
-	inline := strings.TrimSpace(cfg) != ""
+	inline := cfg != ""
 	log.V(1).Infof("gNOI: Sonic ConfigReload inline=%t", inline)
 
 	if inline {
