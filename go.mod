@@ -43,7 +43,7 @@ require (
 )
 
 require (
-	github.com/protocolbuffers/txtpbfmt v0.0.0-20240823084532-8e6b51fa9bef
+	github.com/protocolbuffers/txtpbfmt v0.0.0-20261204212908-c14cacc311d3
 	golang.org/x/sys v0.50.0
 	golang.org/x/time v0.16.0
 )
