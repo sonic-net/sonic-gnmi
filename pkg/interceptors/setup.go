@@ -16,7 +16,8 @@ type ServerChain struct {
 }
 
 // NewServerChain creates a complete interceptor chain for the gNMI server.
-// It includes RPC completion logging and DPU proxying with Redis-based DPU resolution.
+// It includes RPC completion logging, forward authorization, and DPU proxying
+// with Redis-based DPU resolution.
 // Returns the chain and a cleanup function that must be called during shutdown.
 func NewServerChain(authorizeForward func(context.Context, bool) (context.Context, error)) (*ServerChain, error) {
 	// Create Redis clients for DPU info resolution from both StateDB and ConfigDB
@@ -29,7 +30,6 @@ func NewServerChain(authorizeForward func(context.Context, bool) (context.Contex
 	// Create DPU resolver and proxy
 	dpuResolver := dpuproxy.NewDPUResolver(stateRedisAdapter, configRedisAdapter)
 	dpuProxy := dpuproxy.NewDPUProxy(dpuResolver)
-	dpuProxy.AuthorizeForward = authorizeForward
 	dpuproxy.SetDefaultProxy(dpuProxy)
 
 	sink := lineSink(func(line string) error {
@@ -37,7 +37,7 @@ func NewServerChain(authorizeForward func(context.Context, bool) (context.Contex
 		return nil
 	})
 
-	chain := NewChain(dpuProxy)
+	chain := NewChain(NewDPUForwardAuth(authorizeForward), dpuProxy)
 
 	// Create cleanup function to close Redis clients
 	cleanup := func() error {
@@ -73,6 +73,7 @@ func NewServerChain(authorizeForward func(context.Context, bool) (context.Contex
 // GetServerOptions returns gRPC server options with all interceptors configured.
 // It reserves the single unary/stream interceptor slots for completion logging;
 // callers adding interceptors must use grpc.Chain*Interceptor options.
+// Effective order: completion logger -> global Authz -> forward auth -> proxy -> handler.
 func (sc *ServerChain) GetServerOptions() []grpc.ServerOption {
 	return []grpc.ServerOption{
 		// gRPC runs single interceptors before all chained interceptors, including

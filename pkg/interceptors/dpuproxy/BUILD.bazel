@@ -31,7 +31,6 @@ go_library(
 native_go_test(
     name = "dpuproxy_test",
     srcs = [
-        "forward_auth_test.go",
         "proxy_monkey_test.go",
         "proxy_test.go",
         "resolver_integration_test.go",

@@ -569,7 +569,6 @@ func TestDPUProxy_UnaryInterceptor_ForwardToDPU_WithResolver(t *testing.T) {
 	})
 
 	proxy := NewDPUProxy(resolver)
-	proxy.AuthorizeForward = allowTestForward
 	interceptor := proxy.UnaryInterceptor()
 
 	handlerCalled := false
@@ -616,7 +615,6 @@ func TestDPUProxy_UnaryInterceptor_ForwardToDPU_ResolverError(t *testing.T) {
 	})
 
 	proxy := NewDPUProxy(resolver)
-	proxy.AuthorizeForward = allowTestForward
 	interceptor := proxy.UnaryInterceptor()
 
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
@@ -665,7 +663,6 @@ func TestDPUProxy_UnaryInterceptor_ForwardToDPU_DPUUnreachable(t *testing.T) {
 	})
 
 	proxy := NewDPUProxy(resolver)
-	proxy.AuthorizeForward = allowTestForward
 	interceptor := proxy.UnaryInterceptor()
 
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
@@ -1083,7 +1080,6 @@ func TestDPUProxy_StreamInterceptor_ForwardToDPU_GetConnectionError(t *testing.T
 	})
 
 	proxy := NewDPUProxy(resolver)
-	proxy.AuthorizeForward = allowTestForward
 	interceptor := proxy.StreamInterceptor()
 
 	handlerCalled := false
@@ -1161,7 +1157,6 @@ func TestDPUProxy_StreamInterceptor_ResolverError(t *testing.T) {
 	})
 
 	proxy := NewDPUProxy(resolver)
-	proxy.AuthorizeForward = allowTestForward
 	interceptor := proxy.StreamInterceptor()
 
 	handler := func(srv interface{}, ss grpc.ServerStream) error {
@@ -1208,7 +1203,6 @@ func TestDPUProxy_StreamInterceptor_DPUUnreachable(t *testing.T) {
 	})
 
 	proxy := NewDPUProxy(resolver)
-	proxy.AuthorizeForward = allowTestForward
 	interceptor := proxy.StreamInterceptor()
 
 	handler := func(srv interface{}, ss grpc.ServerStream) error {

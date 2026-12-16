@@ -115,10 +115,6 @@ func GetDPUConnection(ctx context.Context, dpuIndex string) (*grpc.ClientConn, e
 type DPUProxy struct {
 	resolver *DPUResolver
 
-	// AuthorizeForward must be configured before serving. It authenticates and
-	// authorizes forwarded RPCs that bypass the local service handlers.
-	AuthorizeForward func(context.Context, bool) (context.Context, error)
-
 	// Connection management
 	connMu    sync.RWMutex
 	conns     map[string]*grpc.ClientConn // key: DPU index (e.g., "0", "1")
@@ -136,6 +132,8 @@ type DPUProxy struct {
 
 // NewDPUProxy creates a new DPU proxy interceptor with the given resolver.
 // If resolver is nil, Redis operations will be skipped (for testing).
+// This interceptor only routes requests. Servers must install forward authorization
+// before it; use interceptors.NewServerChain for the production serving chain.
 func NewDPUProxy(resolver *DPUResolver) *DPUProxy {
 	return &DPUProxy{
 		resolver:  resolver,
@@ -160,35 +158,21 @@ func (p *DPUProxy) GetDPUConnection(ctx context.Context, dpuIndex string) (*grpc
 	return p.getConnection(ctx, dpuInfo.Index, dpuInfo.IPAddress, dpuInfo.GNMIPortsToTry)
 }
 
-// getForwardingMode checks if a method is registered and returns its forwarding mode.
-// Returns the ForwardingMode and a boolean indicating if the method was found.
-func (p *DPUProxy) getForwardingMode(method string) (ForwardingMode, bool) {
+// LookupForwardableMethod returns a copy of the shared DPU routing registry entry.
+func LookupForwardableMethod(method string) (ForwardableMethod, bool) {
 	for _, m := range defaultForwardableMethods {
 		if m.FullMethod == method {
-			return m.Mode, true
+			return m, true
 		}
 	}
-	return "", false
+	return ForwardableMethod{}, false
 }
 
-func (p *DPUProxy) authorizeForward(ctx context.Context, method string) (context.Context, error) {
-	if p.AuthorizeForward == nil {
-		return ctx, status.Error(codes.Unauthenticated, "DPU forwarding requires an authorizer")
-	}
-	for _, m := range defaultForwardableMethods {
-		if m.FullMethod == method && m.Mode == ForwardToDPU {
-			return p.AuthorizeForward(ctx, m.WriteAccess)
-		}
-	}
-	return ctx, status.Error(codes.PermissionDenied, "method is not authorized for DPU forwarding")
+// getForwardingMode checks if a method is registered and returns its forwarding mode.
+func (p *DPUProxy) getForwardingMode(method string) (ForwardingMode, bool) {
+	m, found := LookupForwardableMethod(method)
+	return m.Mode, found
 }
-
-type authorizedServerStream struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-func (s *authorizedServerStream) Context() context.Context { return s.ctx }
 
 // getConnection retrieves or creates a gRPC connection to the specified DPU.
 // Connections are cached and reused. Uses keepalive settings for long-lived connections.
@@ -524,11 +508,6 @@ func (p *DPUProxy) UnaryInterceptor() grpc.UnaryServerInterceptor {
 				return handler(ctx, req)
 
 			case ForwardToDPU:
-				var err error
-				ctx, err = p.authorizeForward(ctx, info.FullMethod)
-				if err != nil {
-					return nil, err
-				}
 				glog.Infof("[DPUProxy] ForwardToDPU mode: routing %s to DPU", info.FullMethod)
 
 				// Resolve DPU information from Redis (if resolver is available)
@@ -624,12 +603,6 @@ func (p *DPUProxy) StreamInterceptor() grpc.StreamServerInterceptor {
 				return handler(srv, ss)
 
 			case ForwardToDPU:
-				var err error
-				ctx, err = p.authorizeForward(ctx, info.FullMethod)
-				if err != nil {
-					return err
-				}
-				ss = &authorizedServerStream{ServerStream: ss, ctx: ctx}
 				glog.Infof("[DPUProxy] ForwardToDPU mode: routing stream %s to DPU", info.FullMethod)
 
 				// Resolve DPU information from Redis (if resolver is available)
