@@ -1450,7 +1450,6 @@ func TestINotifyCertMonitoringPartialChain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open cert: %v", err)
 	}
-	defer f.Close()
 	if _, err := f.Write(chain[:split]); err != nil {
 		t.Fatalf("Failed to write cert: %v", err)
 	}
@@ -1463,6 +1462,16 @@ func TestINotifyCertMonitoringPartialChain(t *testing.T) {
 
 	if _, err := f.Write(chain[split:]); err != nil {
 		t.Fatalf("Failed to write cert: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("Failed to close cert: %v", err)
+	}
+
+	// The second write restarts the quiet period, so the first write's deadline passes without a reload.
+	select {
+	case val := <-serverControlSignal:
+		t.Fatalf("Expected the second write to postpone the reload, got %d", val)
+	case <-time.After(certReloadQuietPeriod * 3 / 4):
 	}
 
 	select {
