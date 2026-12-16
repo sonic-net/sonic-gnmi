@@ -34,6 +34,11 @@ import (
 
 func setupNoTLSAuthTest(t *testing.T, extraArgs ...string) (*TelemetryConfig, *gnmi.Config, error) {
 	t.Helper()
+	return setupAuthenticationTest(t, append([]string{"-noTLS"}, extraArgs...)...)
+}
+
+func setupAuthenticationTest(t *testing.T, extraArgs ...string) (*TelemetryConfig, *gnmi.Config, error) {
+	t.Helper()
 	originalArgs := os.Args
 	originalRefresh := gnmi.JwtRefreshInt
 	originalValid := gnmi.JwtValidInt
@@ -45,7 +50,7 @@ func setupNoTLSAuthTest(t *testing.T, extraArgs ...string) (*TelemetryConfig, *g
 		gnmi.SetCrlExpireDuration(originalCRL)
 	})
 	os.Args = append([]string{"test", "-port", "8080", "-unix_socket", "",
-		"-noTLS", "-bind_address", "127.0.0.1", "-gnmi_translib_write=false",
+		"-bind_address", "127.0.0.1", "-gnmi_translib_write=false",
 		"-gnmi_native_write=false"}, extraArgs...)
 	return setupFlags(flag.NewFlagSet(t.Name(), flag.ContinueOnError))
 }
@@ -107,8 +112,42 @@ func TestNoTLSAuthenticationConfiguration(t *testing.T) {
 	}
 }
 
+func TestTLSAuthenticationListenerConfiguration(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		port string
+		uds  bool
+		err  bool
+	}{
+		{"UDS only zero port", "0", true, false},
+		{"UDS only negative port", "-1", true, false},
+		{"TCP only", "8080", false, true},
+		{"TCP and UDS", "8080", true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"-port", tt.port, "-insecure", "-client_auth", "cert"}
+			if tt.uds {
+				args = append(args, "-unix_socket", filepath.Join(t.TempDir(), "gnmi.sock"))
+			}
+			telemetryCfg, cfg, err := setupAuthenticationTest(t, args...)
+			if tt.err {
+				if err == nil || !strings.Contains(err.Error(), "ca_crt") || telemetryCfg != nil || cfg != nil {
+					t.Fatalf("TCP certificate-only configuration without CA returned (%v, %v, %v), want ca_crt error", telemetryCfg, cfg, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.UserAuth.Any() {
+				t.Fatalf("UDS-only authentication = %v, want existing empty-CA behavior", cfg.UserAuth)
+			}
+		})
+	}
+}
+
 func TestNoTLSFileRPCAuthentication(t *testing.T) {
-	for _, mode := range []string{"cert", "password", "jwt", "cert,password", "cert,jwt", "native-default", "none", "tls-no-ca", "uds-only"} {
+	for _, mode := range []string{"cert", "password", "jwt", "cert,password", "cert,jwt", "native-default", "none", "tls-no-ca", "uds-only", "uds-only-default-tls"} {
 		t.Run(mode, func(t *testing.T) {
 			if os.Getenv("SONIC_GNMI_NOTLS_RPC_TEST") != mode {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -128,15 +167,22 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 			}
 			extraArgs := []string{"-client_auth", mode}
 			socket := filepath.Join(t.TempDir(), "gnmi.sock")
+			udsOnly := mode == "uds-only" || mode == "uds-only-default-tls"
 			switch mode {
 			case "native-default":
 				extraArgs = []string{"-gnmi_native_write=true"}
 			case "tls-no-ca":
 				extraArgs = []string{"-noTLS=false", "-insecure", "-allow_no_client_auth", "-client_auth", "cert"}
-			case "uds-only":
+			case "uds-only", "uds-only-default-tls":
 				extraArgs = []string{"-port", "0", "-unix_socket", socket, "-client_auth", "cert"}
+				if mode == "uds-only-default-tls" {
+					extraArgs = append(extraArgs, "-insecure")
+				}
 			}
-			telemetryCfg, cfg, err := setupNoTLSAuthTest(t, extraArgs...)
+			if mode != "uds-only-default-tls" {
+				extraArgs = append([]string{"-noTLS"}, extraArgs...)
+			}
+			telemetryCfg, cfg, err := setupAuthenticationTest(t, extraArgs...)
 			if mode == "tls-no-ca" {
 				if err == nil || !strings.Contains(err.Error(), "ca_crt") || telemetryCfg != nil || cfg != nil {
 					t.Fatalf("TLS certificate-only configuration without CA returned (%v, %v, %v), want ca_crt error", telemetryCfg, cfg, err)
@@ -148,7 +194,7 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 			}
 			cfg.EnableTranslibWrite = mode != "native-default"
 			cfg.EnableNativeWrite = true
-			if mode != "uds-only" {
+			if !udsOnly {
 				cfg.Port = 0 // Let the real server allocate an isolated TCP port.
 			}
 
@@ -199,7 +245,7 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 			ready := make(chan string, 1)
 			patches.ApplyMethod(reflect.TypeOf(&gnmi.Server{}), "Address", func(*gnmi.Server) string {
 				address := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
-				if mode == "uds-only" {
+				if udsOnly {
 					address = "unix:" + socket
 				}
 				select {
@@ -262,7 +308,7 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 				}
 				return
 			}
-			if mode == "uds-only" {
+			if udsOnly {
 				check(ctx, codes.InvalidArgument)
 				return
 			}

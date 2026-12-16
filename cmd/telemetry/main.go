@@ -346,7 +346,8 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 		if *telemetryCfg.NoTLS {
 			log.Warning("client_auth mode cert requires TLS. Keeping cert mode enabled; certificate authentication cannot authenticate noTLS TCP peers.")
 		} else if *telemetryCfg.CaCert == "" {
-			if !telemetryCfg.UserAuth.Enabled("password") && !telemetryCfg.UserAuth.Enabled("jwt") {
+			if *telemetryCfg.Port > 0 &&
+				!telemetryCfg.UserAuth.Enabled("password") && !telemetryCfg.UserAuth.Enabled("jwt") {
 				return nil, nil, fmt.Errorf("client_auth mode cert requires ca_crt or an alternative password or jwt authentication mode")
 			}
 			telemetryCfg.UserAuth.Unset("cert")
