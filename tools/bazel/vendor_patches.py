@@ -11,7 +11,6 @@ import re
 PATCHES = {
     'github.com/google/gnxi': ['gnmi_path.patch', 'gnmi_xpath.patch', 'gnmi_set.patch', 'gnmi_get.patch'],
     'github.com/openconfig/gnmi': ['gnmi_cli.all.patch', '0001-Updated-to-filter-and-write-to-file.patch', '0003-Fix-client-json-parsing-issue.patch'],
-    'github.com/fsnotify/fsnotify': ['0004-CloseWrite-event-support.patch'],
     'google.golang.org/grpc/security/advancedtls': ['0002-Fix-advance-tls-build-with-go-119.patch'],
 }
 

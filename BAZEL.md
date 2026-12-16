@@ -72,7 +72,7 @@ labels and the remaining root patch declarations. It needs no version overrides 
 owner's Go repository. Root-only development SDK/patch declarations are
 not executed when gNMI is a dependency.
 
-The Bazel workspace imports `go.mod` and keeps fsnotify at Make’s v1.4.9, which the SONiC patch requires. Consumers use `go_deps.from_file(go_work = "@sonic_gnmi//:go.bazel.work")`.
+The Bazel workspace imports `go.mod`. Consumers use `go_deps.from_file(go_work = "@sonic_gnmi//:go.bazel.work")`.
 
 ## Validation and maintenance
 

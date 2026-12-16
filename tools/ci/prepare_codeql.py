@@ -193,7 +193,7 @@ def prepare(work, evidence):
     ]:
         for patch in patches:
             run(["patch", "-p1", "-i", str(mgmt / "patches" / patch)], cwd=vendor / module)
-    for patch in ["gnmi_path.patch", "gnmi_xpath.patch", "0002-Fix-advance-tls-build-with-go-119.patch", "0004-CloseWrite-event-support.patch"]:
+    for patch in ["gnmi_path.patch", "gnmi_xpath.patch", "0002-Fix-advance-tls-build-with-go-119.patch"]:
         run(["patch", "-p0", "-i", str(ROOT / "patches" / patch)], cwd=vendor)
     report["native_dependency_sha256"] = {name: digest(ROOT / name) for name in ("go.mod", "go.sum")}
     report["environment"] = environment
