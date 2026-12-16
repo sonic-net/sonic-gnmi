@@ -1,9 +1,22 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_distroless//distroless:defs.bzl", "flatten")
 load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_test.bzl", "py_test")
+load("//tools/bazel:lightweight_test_test.bzl", "lightweight_boundary_tests")
 load("//tools/bazel:source_files.bzl", "source_files")
 
 package(default_visibility = ["//visibility:public"])
+
+lightweight_boundary_tests()
+
+py_test(
+    name = "check_lightweight_test",
+    srcs = [
+        "check_lightweight.py",
+        "check_lightweight_test.py",
+    ],
+    main = "check_lightweight_test.py",
+)
 
 py_binary(
     name = "generate_yang",

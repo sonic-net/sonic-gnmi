@@ -1,4 +1,67 @@
-# Native AMD64 Bazel build
+# Bazel development and native AMD64 build
+
+## Dependency-light Go development
+
+The canonical packages under `internal/`, `pkg/` and `cmd/` (except the
+`cmd/telemetry` entry point) have fixture-free Bazel tests. Use **native Linux
+AMD64 with a Trixie userspace**, Bazel 8.5.1, CA certificates, a shell and the
+usual execution tools (`binutils`, `build-essential`, Git, Python 3 and tar).
+The pinned Debian container in `.github/workflows/bazel.yml` is the reference
+environment. Bazel downloads the Go SDK, compiler and dependencies; network
+access to the configured registries and their upstream archives is required.
+No manually installed SONiC SDK, Redis, YANG models or host services are needed.
+macOS, Windows, other architectures and non-Trixie userspaces are not validated
+by this first slice. Containers must permit Linux sandboxing. When running as
+root, pass `--spawn_strategy=linux-sandbox --strategy=TestRunner=linux-sandbox
+--sandbox_fake_username` as CI does, so permission-denial assertions run as
+non-root rather than bypassing filesystem permissions.
+
+```sh
+# One package: original assertions with the race detector, then compile the
+# production code AND tests with CGO disabled (without running a race binary).
+bazel test //internal/hash:hash_test //internal/hash:hash_test_compile_test
+bazel build //internal/hash:hash_test_compile
+
+# All canonical packages, including both checks for each package.
+python3 tools/bazel/check_lightweight.py
+bazel test --build_tests_only --test_tag_filters=lightweight //internal/... //pkg/... //cmd/...
+bazel test //tools/bazel:check_lightweight_test
+```
+
+`lightweight_go_test` runs the Go binary directly, with no native fixture
+launcher. Its test-only transition applies `-N -l` transitively, preserving
+`pure.mk`'s monkey-patching behavior without changing optimized production
+builds. Race execution still needs CGO and a C compiler. A separate transition
+builds a non-race test binary with rules_go's `pure` setting (CGO disabled),
+including embedded production code and external test packages. Both graphs
+reject transitive SWSS/Management Common, PAM and legacy gNMI Go dependencies;
+CGO-off compilation additionally catches other native imports.
+Keep `--build_tests_only` with wildcard selections: test tag filters alone do
+not prevent Bazel from building unrelated non-test targets such as telemetry.
+
+The source-coverage check compares files on disk against Bazel declarations.
+New canonical packages must have a `lightweight_go_test` (an empty `srcs` list
+and an embedded library also work for packages without tests); add every new
+production/test file to the corresponding target. Missing declarations or
+missing runnable race/compile checks fail CI. Keep pure build tags confined to
+the existing adaptor providers; the unchanged tag-placement checks still run.
+
+Fixture classification is based on the existing tests, not their names:
+`pkg/bypass` and `pkg/interceptors/dpuproxy` use in-process **miniredis**, including
+`resolver_integration_test.go`; they do not need a Redis daemon.
+Download, ORAS, execution and gRPC tests use temporary files, loopback servers
+or existing injected dependencies. The dbconfig file-provider suite uses its
+small JSON fixture and remains separate from the SWSS-provider suite. The
+latter, telemetry, data-client and server suites retain the native launcher,
+real libraries, private Redis and model fixtures below. No native assertion
+is replaced with a mock by this change.
+
+This is not yet a replacement for all of `pure.mk`: formatting/vet, coverage
+report contracts, Azure pipelines, packaging and merge-gate policy are
+unchanged. Lightweight checks run inside the existing Bazel CI job, not a new
+required job.
+
+## Native build
 
 Bazel builds gNMI's source, its existing generated protocol bindings and YANG
 RPC clients, and the nine executables installed by Make. `//dist:runtime`
@@ -76,12 +139,12 @@ The Bazel workspace imports `go.mod` and keeps fsnotify at Make’s v1.4.9, whic
 
 ## Validation and maintenance
 
-The existing Go tests keep their source assertions and Make's race-detector
+The native Go tests keep their source assertions and Make's race-detector
 selection. A test-only transition disables inlining for the gomonkey graph;
 its declared external linker uses native Go's non-PIE test executable mode so
 the race detector retains its shadow-memory address range. Production
 executables keep their normal optimized graph. Original suites that share
-fixed gRPC test ports run serially. Tests receive a private Redis process,
+fixed gRPC test ports run serially. Native suites receive a private Redis process,
 private database and model fixtures, a declared Trixie loader/library tree, an
 isolated shared-memory key, and private scratch paths. The loader runs the
 original Go ELF bytes. Its launcher preserves the existing `os.Args[0]`

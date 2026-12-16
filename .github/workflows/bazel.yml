@@ -65,6 +65,16 @@ jobs:
         run: python3 tools/bazel/vendor_patches.py --check
       - name: Check upstream pure build-tag boundaries
         run: make -f pure.mk check-tags check-tags-test
+      - name: Check canonical Bazel source coverage
+        run: python3 tools/bazel/check_lightweight.py
+      - name: Run lightweight race tests and CGO-disabled compilation
+        run: |
+          $BAZEL_COMMAND test --build_tests_only --test_tag_filters=lightweight \
+            //internal/... //pkg/... //cmd/... \
+            2>&1 | tee bazel-evidence/lightweight-tests.log
+          $BAZEL_COMMAND test //tools/bazel:check_lightweight_test \
+            //tools/bazel:swss_boundary_test //tools/bazel:translib_boundary_test \
+            //tools/bazel:pam_boundary_test //tools/bazel:allowed_boundary_test
       - name: Verify permission failures as a non-root sandbox user
         run: |
           $BAZEL_COMMAND test --nocache_test_results --test_filter='^TestCopyAndRemoveDstError$' \
