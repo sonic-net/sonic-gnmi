@@ -3,8 +3,10 @@ package gnmi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	jwt "github.com/dgrijalva/jwt-go"
 	log "github.com/golang/glog"
+	"github.com/sonic-net/sonic-gnmi/internal/configmgmt"
 	spb "github.com/sonic-net/sonic-gnmi/proto/gnoi"
 	spb_jwt "github.com/sonic-net/sonic-gnmi/proto/gnoi/jwt"
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
@@ -16,8 +18,7 @@ import (
 )
 
 const (
-	stateDB             string = "STATE_DB"
-	defaultConfigDBPath string = "/etc/sonic/config_db.json"
+	stateDB string = "STATE_DB"
 )
 
 func (srv *Server) Authenticate(ctx context.Context, req *spb_jwt.AuthenticateRequest) (*spb_jwt.AuthenticateResponse, error) {
@@ -248,8 +249,30 @@ func (srv *Server) ImageDefault(ctx context.Context, req *spb.ImageDefaultReques
 	return resp, nil
 }
 
+// dbusConfigBackend runs config save and reload through the host service
+// `config.save` and `config.reload` D-Bus methods.
+type dbusConfigBackend struct{}
+
+func (dbusConfigBackend) Save(path string) error {
+	sc, err := ssc.NewDbusClient()
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+	return sc.ConfigSave(path)
+}
+
+func (dbusConfigBackend) Reload(configJSON string) error {
+	sc, err := ssc.NewDbusClient()
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+	return sc.ConfigReload(configJSON)
+}
+
 // ConfigSave persists the running configuration to the SONiC startup config
-// file (defaultConfigDBPath) through the host service `config.save` D-Bus method.
+// file through the host service.
 func (srv *Server) ConfigSave(ctx context.Context, req *spb.ConfigSaveRequest) (*spb.ConfigSaveResponse, error) {
 	_, err := authenticate(srv.config, ctx, "gnoi", true)
 	if err != nil {
@@ -257,22 +280,17 @@ func (srv *Server) ConfigSave(ctx context.Context, req *spb.ConfigSaveRequest) (
 	}
 	log.V(1).Info("gNOI: Sonic ConfigSave")
 
-	sc, err := ssc.NewDbusClient()
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-	defer sc.Close()
-	if err := sc.ConfigSave(defaultConfigDBPath); err != nil {
+	if err := configmgmt.Save(dbusConfigBackend{}); err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	return &spb.ConfigSaveResponse{Output: &spb.SonicOutput{}}, nil
 }
 
-// ConfigReload reapplies configuration via the host service `config.reload` D-Bus
-// method. Empty config_json reloads from the startup file; otherwise the supplied
-// non-empty JSON object is piped into `config reload -y /dev/stdin`. The reload restarts gnmi,
-// so callers usually see Unavailable rather than this reply. Payload is never
-// logged (may contain credentials); only a boolean marker is.
+// ConfigReload reapplies configuration through the host service. Empty
+// config_json reloads from the startup file; otherwise the supplied non-empty
+// JSON object is piped into `config reload -y /dev/stdin`. The reload restarts
+// gnmi, so callers usually see Unavailable rather than this reply. Payload is
+// never logged (may contain credentials); only a boolean marker is.
 func (srv *Server) ConfigReload(ctx context.Context, req *spb.ConfigReloadRequest) (*spb.ConfigReloadResponse, error) {
 	_, err := authenticate(srv.config, ctx, "gnoi", true)
 	if err != nil {
@@ -280,22 +298,12 @@ func (srv *Server) ConfigReload(ctx context.Context, req *spb.ConfigReloadReques
 	}
 
 	cfg := req.GetInput().GetConfigJson()
-	inline := cfg != ""
-	log.V(1).Infof("gNOI: Sonic ConfigReload inline=%t", inline)
+	log.V(1).Infof("gNOI: Sonic ConfigReload inline=%t", cfg != "")
 
-	if inline {
-		var probe map[string]interface{}
-		if err := json.Unmarshal([]byte(cfg), &probe); err != nil || len(probe) == 0 {
-			return nil, status.Error(codes.InvalidArgument, "config_json must be a non-empty JSON object")
+	if err := configmgmt.Reload(dbusConfigBackend{}, cfg); err != nil {
+		if errors.Is(err, configmgmt.ErrInvalidConfig) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
-	}
-
-	sc, err := ssc.NewDbusClient()
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-	defer sc.Close()
-	if err := sc.ConfigReload(cfg); err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	return &spb.ConfigReloadResponse{Output: &spb.SonicOutput{}}, nil

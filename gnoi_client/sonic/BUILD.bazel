@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//gnoi_client/config",
         "//gnoi_client/utils",
+        "//internal/configmgmt",
         "//proto/gnoi",
         "//proto/gnoi/jwt",
         "@org_golang_google_grpc//:grpc",

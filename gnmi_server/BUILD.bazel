@@ -42,6 +42,7 @@ go_library(
     deps = [
         "//common_utils",
         "//internal/authentication",
+        "//internal/configmgmt",
         "//internal/download",
         "//internal/localredis",
         "//pathz_authorizer",

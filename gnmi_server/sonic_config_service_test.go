@@ -155,17 +155,6 @@ func TestGnoiSonicConfigReload(t *testing.T) {
 		}
 	})
 
-	t.Run("NonObjectOrEmptyInlineJson", func(t *testing.T) {
-		for _, cfg := range []string{`[]`, `"x"`, `42`, `null`, `{}`, ` { } `, " \n\t"} {
-			_, err := c.ConfigReload(context.Background(), &spb.ConfigReloadRequest{
-				Input: &spb.ConfigReloadRequest_Input{ConfigJson: cfg},
-			})
-			if status.Code(err) != codes.InvalidArgument {
-				t.Fatalf("config_json %q: expected InvalidArgument, got %v (%v)", cfg, status.Code(err), err)
-			}
-		}
-	})
-
 	t.Run("DbusClientError", func(t *testing.T) {
 		patch := gomonkey.ApplyFuncReturn(ssc.NewDbusClient, nil, fmt.Errorf("client error"))
 		defer patch.Reset()

@@ -75,6 +75,7 @@ filegroup(
         "//gnoi_yang:owner_source_files",
         "//internal/adaptors/dbconfig:owner_source_files",
         "//internal/authentication:owner_source_files",
+        "//internal/configmgmt:owner_source_files",
         "//internal/localredis:owner_source_files",
         "//internal/diskspace:owner_source_files",
         "//internal/download:owner_source_files",

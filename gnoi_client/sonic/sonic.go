@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/sonic-net/sonic-gnmi/gnoi_client/config"
 	"github.com/sonic-net/sonic-gnmi/gnoi_client/utils"
+	"github.com/sonic-net/sonic-gnmi/internal/configmgmt"
 	pb "github.com/sonic-net/sonic-gnmi/proto/gnoi"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -143,10 +144,8 @@ func ConfigSave(conn *grpc.ClientConn, ctx context.Context) {
 	req := &pb.ConfigSaveRequest{
 		Input: &pb.ConfigSaveRequest_Input{},
 	}
-	if *config.Args != "" {
-		if err := json.Unmarshal([]byte(*config.Args), req); err != nil {
-			panic(fmt.Sprintf("invalid --jsonin: %v", err))
-		}
+	if err := configmgmt.DecodeArgs(*config.Args, req); err != nil {
+		panic(fmt.Sprintf("invalid --jsonin: %v", err))
 	}
 	resp, err := sc.ConfigSave(ctx, req)
 	if err != nil {
@@ -175,10 +174,8 @@ func ConfigReload(conn *grpc.ClientConn, ctx context.Context) {
 	req := &pb.ConfigReloadRequest{
 		Input: &pb.ConfigReloadRequest_Input{},
 	}
-	if *config.Args != "" {
-		if err := json.Unmarshal([]byte(*config.Args), req); err != nil {
-			panic(fmt.Sprintf("invalid --jsonin: %v", err))
-		}
+	if err := configmgmt.DecodeArgs(*config.Args, req); err != nil {
+		panic(fmt.Sprintf("invalid --jsonin: %v", err))
 	}
 	resp, err := sc.ConfigReload(ctx, req)
 	if status.Code(err) == codes.Unavailable {
