@@ -106,8 +106,9 @@ go tool cover -html=coverage.out
 
 ## Code Review
 
-When reviewing a change, read the [root review guidance](../REVIEW.md) and any
-`REVIEW.md` in the changed directories (for example `gnmi_server/`, `internal/`, `pkg/`).
+When reviewing a change, read the [root review guidance](../REVIEW.md) and every
+`REVIEW.md` in each changed file's directory or its parent directories
+(for example `gnmi_server/`, `internal/`, `pkg/`).
 
 ## PR Guidelines
 
