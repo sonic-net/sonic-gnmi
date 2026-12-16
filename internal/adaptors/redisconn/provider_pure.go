@@ -12,10 +12,14 @@ import (
 
 var errNativeUnavailable = errors.New("native Redis connections are unavailable in pure builds")
 
-// Apply rejects connections because pure builds have no native authentication
-// provider. It never invokes another dialer or opens a socket.
+// Apply rejects explicit Unix connections without TLS when the native
+// authentication provider is unavailable.
 func Apply(options *redis.Options) {
-	options.Dialer = func(ctx context.Context, network, address string) (net.Conn, error) {
+	if options.Network != "unix" || options.TLSConfig != nil {
+		return
+	}
+
+	options.Dialer = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
