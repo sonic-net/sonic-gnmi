@@ -4,7 +4,11 @@ load("//tools/bazel:source_files.bzl", "source_files")
 
 go_library(
     name = "system",
-    srcs = ["system.go"],
+    srcs = [
+        "netdiag.go",
+        "ping.go",
+        "system.go",
+    ],
     importpath = "github.com/sonic-net/sonic-gnmi/pkg/gnoi/system",
     visibility = ["//visibility:public"],
     deps = [
@@ -12,6 +16,7 @@ go_library(
         "//pkg/interceptors/dpuproxy",
         "@com_github_golang_glog//:glog",
         "@com_github_openconfig_gnoi//system",
+        "@com_github_openconfig_gnoi//types",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
     ],
@@ -20,6 +25,7 @@ go_library(
 native_go_test(
     name = "system_test",
     srcs = [
+        "netdiag_test.go",
         "system_monkey_test.go",
         "system_test.go",
     ],
@@ -29,9 +35,12 @@ native_go_test(
         "@com_github_agiledragon_gomonkey_v2//:gomonkey",
         "@com_github_openconfig_gnoi//common",
         "@com_github_openconfig_gnoi//system",
+        "@com_github_openconfig_gnoi//types",
+        "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//metadata",
         "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//proto",
     ],
 )
 
