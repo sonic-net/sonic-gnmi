@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,10 +25,8 @@ import (
 	gnmi "github.com/sonic-net/sonic-gnmi/gnmi_server"
 	"github.com/sonic-net/sonic-gnmi/pkg/interceptors"
 	spb_jwt "github.com/sonic-net/sonic-gnmi/proto/gnoi/jwt"
-	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -75,8 +72,14 @@ func TestNoTLSAuthenticationConfiguration(t *testing.T) {
 		{"UDS only negative port", []string{"-port", "-1", "-unix_socket", "/tmp/test.sock", "-client_auth", "cert"}, gnmi.AuthTypes{"cert": true}, false},
 		{"dual listener certificate only", []string{"-unix_socket", "/tmp/test.sock", "-client_auth", "cert"}, gnmi.AuthTypes{"cert": true}, false},
 		{"TLS certificate", []string{"-noTLS=false", "-insecure", "-ca_crt", "unused.pem", "-client_auth", "cert"}, gnmi.AuthTypes{"cert": true}, false},
-		{"TLS without CA unchanged", []string{"-noTLS=false", "-insecure", "-client_auth", "cert"}, gnmi.AuthTypes{}, false},
+		{"TLS without CA rejected", []string{"-noTLS=false", "-insecure", "-client_auth", "cert"}, nil, true},
+		{"TLS without CA optional client certificate rejected", []string{"-noTLS=false", "-insecure", "-allow_no_client_auth", "-client_auth", "cert"}, nil, true},
+		{"TLS certificate-only write mode without CA rejected", []string{"-noTLS=false", "-insecure", "-gnmi_native_write=true", "-client_auth", "cert"}, nil, true},
 		{"TLS mixed without CA", []string{"-noTLS=false", "-insecure", "-client_auth", "cert,password"}, gnmi.AuthTypes{"password": true}, false},
+		{"TLS certificate and jwt without CA", []string{"-noTLS=false", "-insecure", "-client_auth", "cert,jwt"}, gnmi.AuthTypes{"jwt": true}, false},
+		{"TLS all modes without CA", []string{"-noTLS=false", "-insecure", "-client_auth", "cert,password,jwt"}, gnmi.AuthTypes{"password": true, "jwt": true}, false},
+		{"TLS mixed with CA", []string{"-noTLS=false", "-insecure", "-ca_crt", "unused.pem", "-client_auth", "cert,password,jwt"}, gnmi.AuthTypes{"cert": true, "password": true, "jwt": true}, false},
+		{"TLS explicit none without CA", []string{"-noTLS=false", "-insecure", "-client_auth", "none"}, gnmi.AuthTypes{}, false},
 		{"invalid authentication mode", []string{"-client_auth", "invalid"}, nil, true},
 		{"malformed boolean", []string{"-noTLS=invalid"}, nil, true},
 	}
@@ -134,6 +137,12 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 				extraArgs = []string{"-port", "0", "-unix_socket", socket, "-client_auth", "cert"}
 			}
 			telemetryCfg, cfg, err := setupNoTLSAuthTest(t, extraArgs...)
+			if mode == "tls-no-ca" {
+				if err == nil || !strings.Contains(err.Error(), "ca_crt") || telemetryCfg != nil || cfg != nil {
+					t.Fatalf("TLS certificate-only configuration without CA returned (%v, %v, %v), want ca_crt error", telemetryCfg, cfg, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -147,15 +156,6 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 				return &interceptors.ServerChain{}, nil
 			})
 			t.Cleanup(patches.Reset)
-			if mode == "tls-no-ca" {
-				certificate, err := testcert.NewCert()
-				if err != nil {
-					t.Fatal(err)
-				}
-				patches.ApplyFunc(testcert.NewCert, func() (tls.Certificate, error) {
-					return certificate, nil
-				})
-			}
 			db := miniredis.RunT(t)
 			var dbClients []*redis.Client
 			var dbMu sync.Mutex
@@ -231,12 +231,8 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			transportCredentials := credentials.TransportCredentials(insecure.NewCredentials())
-			if mode == "tls-no-ca" {
-				transportCredentials = credentials.NewTLS(&tls.Config{InsecureSkipVerify: true})
-			}
 			conn, err := grpc.DialContext(ctx, address, grpc.WithBlock(),
-				grpc.WithTransportCredentials(transportCredentials))
+				grpc.WithTransportCredentials(insecure.NewCredentials()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -270,7 +266,7 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 				check(ctx, codes.InvalidArgument)
 				return
 			}
-			if mode == "none" || mode == "tls-no-ca" {
+			if mode == "none" {
 				check(ctx, codes.Unauthenticated)
 				return
 			}
