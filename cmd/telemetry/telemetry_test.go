@@ -1380,7 +1380,7 @@ func TestINotifyCertMonitoringCertValidationFails(t *testing.T) {
 	select {
 	case val := <-serverControlSignal:
 		t.Errorf("Expected no signal due to cert validation failure, but got signal: %d", val)
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(certReloadQuietPeriod + 500*time.Millisecond):
 		t.Log("Correctly received no signal after cert validation failure")
 	}
 
@@ -1402,6 +1402,92 @@ func TestINotifyCertMonitoringCertValidationFails(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Errorf("Expected ServerStart from serverControlSignal after valid cert, but got none")
+	}
+}
+
+func TestINotifyCertMonitoringPartialChain(t *testing.T) {
+	tmpDir := t.TempDir()
+	testServerCert := filepath.Join(tmpDir, "server.crt")
+	testServerKey := filepath.Join(tmpDir, "server.key")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	originalArgs := os.Args
+	defer func() {
+		os.Args = originalArgs
+	}()
+
+	fs := flag.NewFlagSet("testPartialChain", flag.ContinueOnError)
+	os.Args = []string{"cmd", "-v=2", "-port", "8080", "-server_crt", testServerCert, "-server_key", testServerKey}
+	telemetryCfg, _, err := setupFlags(fs)
+	if err != nil {
+		t.Fatalf("Failed to setup flags: %v", err)
+	}
+
+	tempDir := t.TempDir()
+	tempCert := filepath.Join(tempDir, "temp.crt")
+	if err := saveCertKeyPair(tempCert, testServerKey); err != nil {
+		t.Fatalf("Failed to create cert/key pair: %v", err)
+	}
+	leaf, err := os.ReadFile(tempCert)
+	if err != nil {
+		t.Fatalf("Failed to read cert: %v", err)
+	}
+	chain := append(append([]byte{}, leaf...), leaf...)
+	split := len(leaf) + len(leaf)/2
+
+	serverControlSignal := make(chan ServerControlValue, 1)
+	testReadySignal := make(chan int, 1)
+	var certLoaded int32
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatalf("Failed to create watcher: %v", err)
+	}
+	go iNotifyCertMonitoring(watcher, telemetryCfg, serverControlSignal, testReadySignal, &certLoaded)
+	<-testReadySignal
+
+	f, err := os.OpenFile(testServerCert, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatalf("Failed to open cert: %v", err)
+	}
+	if _, err := f.Write(chain[:split]); err != nil {
+		t.Fatalf("Failed to write cert: %v", err)
+	}
+
+	select {
+	case val := <-serverControlSignal:
+		t.Fatalf("Expected no signal while the chain is half written, got %d", val)
+	case <-time.After(certReloadQuietPeriod / 2):
+	}
+
+	if _, err := f.Write(chain[split:]); err != nil {
+		t.Fatalf("Failed to write cert: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("Failed to close cert: %v", err)
+	}
+
+	// The second write restarts the quiet period, so the first write's deadline passes without a reload.
+	select {
+	case val := <-serverControlSignal:
+		t.Fatalf("Expected the second write to postpone the reload, got %d", val)
+	case <-time.After(certReloadQuietPeriod * 3 / 4):
+	}
+
+	select {
+	case val := <-serverControlSignal:
+		if val != ServerStart {
+			t.Fatalf("Expected ServerStart from serverControlSignal, got %d", val)
+		}
+		cert, err := tls.LoadX509KeyPair(testServerCert, testServerKey)
+		if err != nil {
+			t.Fatalf("Expected err to be nil, got err %v", err)
+		}
+		if len(cert.Certificate) != 2 {
+			t.Errorf("Expected 2 certificates in the chain, got %d", len(cert.Certificate))
+		}
+	case <-ctx.Done():
+		t.Errorf("Expected ServerStart from serverControlSignal, but got none")
 	}
 }
 

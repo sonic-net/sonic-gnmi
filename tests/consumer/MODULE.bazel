@@ -88,8 +88,7 @@ go_patches.module_override(
 ) for path, patch in [
     ("github.com/google/gnxi", "0001-gnxi.patch"),
     ("github.com/openconfig/gnmi", "0002-gnmi.patch"),
-    ("github.com/fsnotify/fsnotify", "0003-fsnotify.patch"),
-    ("google.golang.org/grpc/security/advancedtls", "0004-advancedtls.patch"),
+    ("google.golang.org/grpc/security/advancedtls", "0003-advancedtls.patch"),
 ]]
 # Native gNMI deliberately omits Common's glog.patch for glog v1.2.4.
 

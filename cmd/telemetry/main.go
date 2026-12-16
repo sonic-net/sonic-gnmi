@@ -40,6 +40,10 @@ const (
 	ServerRestart ServerControlValue = iota // 2
 )
 
+// certReloadQuietPeriod is how long the cert directory must see no writes
+// before the watcher validates the key pair and reloads.
+const certReloadQuietPeriod = time.Second
+
 type TelemetryConfig struct {
 	UserAuth                 gnmi.AuthTypes
 	Port                     *int
@@ -404,6 +408,10 @@ func iNotifyCertMonitoring(watcher *fsnotify.Watcher, telemetryCfg *TelemetryCon
 	}
 
 	go func() {
+		// Write fires on every write call, and a cert file holding a chain can
+		// pass the key pair check before its last certificate is written. Wait
+		// for the writes to stop before checking. Nil until a write arrives.
+		var quiet <-chan time.Time
 		for {
 			select {
 			case event := <-watcher.Events:
@@ -411,20 +419,9 @@ func iNotifyCertMonitoring(watcher *fsnotify.Watcher, telemetryCfg *TelemetryCon
 					filepath.Ext(event.Name) == ".cer" || filepath.Ext(event.Name) == ".pem" ||
 					filepath.Ext(event.Name) == ".key") {
 					log.V(1).Infof("Inotify watcher has received event: %v", event)
-					if event.Op&(fsnotify.CloseWrite|fsnotify.MovedTo|fsnotify.Create) != 0 {
+					if event.Op&(fsnotify.Create|fsnotify.Write) != 0 {
 						log.V(1).Infof("Cert File has been modified: %s", event.Name)
-
-						// Validate cert/key pair before signaling reload
-						_, err := tls.LoadX509KeyPair(*telemetryCfg.ServerCert, *telemetryCfg.ServerKey)
-						if err != nil {
-							log.V(1).Infof("Cert validation failed: %v", err)
-							continue // Keep monitoring - wait for matching cert/key pair
-						}
-
-						log.V(1).Infof("Cert validation succeeded, signaling server reload")
-						serverControlSignal <- ServerStart
-						done <- true
-						return
+						quiet = time.After(certReloadQuietPeriod)
 					}
 					if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
 						log.V(1).Infof("Cert file has been deleted: %s", event.Name)
@@ -435,6 +432,18 @@ func iNotifyCertMonitoring(watcher *fsnotify.Watcher, telemetryCfg *TelemetryCon
 						}
 					}
 				}
+			case <-quiet:
+				quiet = nil
+				_, err := tls.LoadX509KeyPair(*telemetryCfg.ServerCert, *telemetryCfg.ServerKey)
+				if err != nil {
+					log.V(1).Infof("Cert validation failed: %v", err)
+					continue // Keep monitoring - wait for matching cert/key pair
+				}
+
+				log.V(1).Infof("Cert validation succeeded, signaling server reload")
+				serverControlSignal <- ServerStart
+				done <- true
+				return
 			case err := <-watcher.Errors:
 				if err != nil {
 					log.Errorf("Received error event when watching cert: %v", err)
