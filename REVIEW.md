@@ -5,8 +5,8 @@
 Block only for:
 
 - Demonstrably wrong behavior.
-- Harm that is hard to reverse or recover from.
-- A substantial end-to-end feature without end-to-end tests.
+- Harm that is concretely hard to reverse or recover from.
+- A substantial end-to-end feature without meaningful end-to-end tests.
 - The easy extraction in [gnmi_server/REVIEW.md](gnmi_server/REVIEW.md).
 
 Otherwise suggest, seek the smallest practical compromise, and accept incremental progress.
