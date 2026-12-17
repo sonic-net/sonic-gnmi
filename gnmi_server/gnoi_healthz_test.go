@@ -478,7 +478,7 @@ var testHealthzCases = []struct {
 		desc: "HealthzCheckFailsForInvalidComponent",
 		f: func(ctx context.Context, t *testing.T, sc healthz.HealthzClient) {
 			_, err := sc.Check(ctx, &healthz.CheckRequest{})
-			testErr(err, codes.Unimplemented, "gNOI Healthz Check not implemented", t)
+			testErr(err, codes.InvalidArgument, "Healthz.Check requires a path", t)
 		},
 	},
 	{
@@ -486,7 +486,7 @@ var testHealthzCases = []struct {
 		f: func(ctx context.Context, t *testing.T, sc healthz.HealthzClient) {
 			patch := gomonkey.ApplyFuncReturn(authenticate, nil, status.Error(codes.Unauthenticated, "unauthenticated"))
 			defer patch.Reset()
-			req := &healthz.AcknowledgeRequest{Id: "ack-event"}
+			req := &healthz.AcknowledgeRequest{Id: "/tmp/dump/ack-event"}
 
 			resp, err := sc.Acknowledge(ctx, req)
 
@@ -514,7 +514,7 @@ var testHealthzCases = []struct {
 
 			// Create a request with a valid ID
 			req := &healthz.AcknowledgeRequest{
-				Id: "ack-event",
+				Id: "/tmp/dump/ack-event",
 			}
 
 			// Call Acknowledge
@@ -541,7 +541,7 @@ var testHealthzCases = []struct {
 
 			// Create a request with a valid ID
 			req := &healthz.AcknowledgeRequest{
-				Id: "ack-event",
+				Id: "/tmp/dump/ack-event",
 			}
 
 			// Call Acknowledge
@@ -562,7 +562,7 @@ var testHealthzCases = []struct {
 				return nil, fmt.Errorf("simulated dbus client creation error")
 			})
 			defer patch.Reset()
-			req := &healthz.AcknowledgeRequest{Id: "ack-event"}
+			req := &healthz.AcknowledgeRequest{Id: "/tmp/dump/ack-event"}
 			resp, err := sc.Acknowledge(ctx, req)
 
 			if err == nil {
