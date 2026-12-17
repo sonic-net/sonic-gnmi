@@ -152,6 +152,19 @@ a cleartext peer even if `--ca_crt` is supplied.
 When either translib or native writes are enabled and `--client_auth` is
 omitted, password and JWT remain the default application-authentication modes.
 
+For TLS TCP listeners, startup fails if a missing `--ca_crt` would remove the
+last configured application-authentication method. This also applies to the DPU
+launcher fallback that generates a server certificate but selects certificate
+authentication by default. Generated server certificates do not authenticate clients.
+Provision authenticated DPU access and qualify the NPU proxy, shutdown and
+watchdog clients before deploying this change.
+
+If another configured method such as password or JWT remains usable,
+certificate authentication is disabled with a warning and the remaining methods
+stay enabled. UDS-only operation and deliberately selected development
+`--client_auth none` behavior are unchanged; missing CA configuration does not
+implicitly select unauthenticated TCP access.
+
 For a noTLS listener, configured certificate authentication remains enabled.
 The service starts and logs a warning, but local handlers that enforce
 certificate-only authentication reject TCP RPCs because a cleartext connection
@@ -172,9 +185,10 @@ gNOI File.Stat and File.Get apply an additional authorization boundary on TCP
 listeners. They require application authentication and an explicit
 `gnoi_readonly` or `gnoi_readwrite` role. Authenticated users without a gNOI
 role, users with `gnoi_noaccess`, and TCP listeners with no usable application
-authentication are denied. This includes ephemeral TLS without a client CA and
-deliberate `--client_auth none` mode. Other RPCs retain their existing
-authorization behavior.
+authentication are denied. On ephemeral TLS without a client CA, password or JWT
+must remain configured; anonymous File.Stat and File.Get calls are still denied.
+Deliberate `--client_auth none` mode also cannot access these TCP RPCs.
+Other RPCs retain their existing authorization behavior.
 
 UDS-only operation (`--port 0 --unix_socket /var/run/gnmi/gnmi.sock`) retains
 its existing filesystem-permission security contract and does not require a
