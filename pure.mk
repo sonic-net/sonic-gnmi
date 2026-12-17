@@ -43,7 +43,10 @@ $(GOSEC): | $(TOOLS_BIN_DIR)
 # entry point. New packages (including other commands) remain covered by default.
 PURE_ROOTS := internal pkg cmd
 PURE_CHECKS := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))tools/test/pure_checks.py
-PURE_PACKAGES := $(shell python3 "$(PURE_CHECKS)" list-packages --root "$(CURDIR)" --roots $(PURE_ROOTS))
+PURE_PACKAGES := $(shell python3 "$(PURE_CHECKS)" list-packages --root "$(CURDIR)" --roots $(PURE_ROOTS) || echo __pure_discovery_failed__)
+ifneq ($(filter __pure_discovery_failed__,$(PURE_PACKAGES)),)
+$(error Pure package discovery failed; Python 3 and tools/test/pure_checks.py are required)
+endif
 
 # You can test specific packages by setting PACKAGES=pkg/specific/package
 PACKAGES ?= $(PURE_PACKAGES)
