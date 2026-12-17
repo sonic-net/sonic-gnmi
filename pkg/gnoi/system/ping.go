@@ -19,6 +19,8 @@ const (
 	// Smallest interval accepted, to keep a client from flooding the network.
 	minPingInterval = int64(10 * time.Millisecond)
 	maxPingSize     = 65507
+	// Largest count of a flood ping, which sends as fast as replies come back.
+	maxFloodCount = 1000
 )
 
 var (
@@ -67,12 +69,12 @@ func pingCommand(req *syspb.PingRequest) (string, []string, error) {
 	switch interval := req.GetInterval(); {
 	case interval == 0:
 	case interval == -1:
-		// A flood ping prints no per-reply lines, so only the summary is sent.
-		// An endless flood is refused.
-		if req.GetCount() == -1 {
-			return "", nil, fmt.Errorf("a flood ping (interval -1) needs a count")
+		// A flood ping prints no per-reply lines, so only the summary is sent;
+		// -q also drops the progress dots, which ping prints on a single line.
+		if count := req.GetCount(); count == -1 || count > maxFloodCount {
+			return "", nil, fmt.Errorf("a flood ping (interval -1) needs a count of at most %d", maxFloodCount)
 		}
-		args = append(args, "-f")
+		args = append(args, "-f", "-q")
 	default:
 		if interval < minPingInterval {
 			return "", nil, fmt.Errorf("interval %dns is below the minimum of %dns", interval, minPingInterval)
@@ -155,7 +157,7 @@ func (p *pingParser) parse(line string) *syspb.PingResponse {
 		}
 		return nil
 	}
-	if line = strings.TrimSpace(line); line != "" &&
+	if line = strings.TrimSpace(line); line != "" && len(p.other) < maxErrorLines &&
 		!strings.HasPrefix(line, "PING ") && !strings.HasPrefix(line, "--- ") {
 		p.other = append(p.other, line)
 	}

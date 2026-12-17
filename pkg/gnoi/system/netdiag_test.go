@@ -3,6 +3,7 @@ package system
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -137,7 +138,7 @@ func TestPingCommand(t *testing.T) {
 			name:     "flood ping",
 			req:      &syspb.PingRequest{Destination: "10.0.0.1", Count: 100, Interval: -1},
 			wantName: "ping",
-			wantArgs: []string{"-n", "-c", "100", "-f", "10.0.0.1"},
+			wantArgs: []string{"-n", "-c", "100", "-f", "-q", "10.0.0.1"},
 		},
 		{
 			name:     "count -1 pings until cancelled",
@@ -167,6 +168,7 @@ func TestPingCommandRejects(t *testing.T) {
 		"negative count":     {Destination: "10.0.0.1", Count: -2},
 		"short interval":     {Destination: "10.0.0.1", Interval: 1_000_000},
 		"endless flood":      {Destination: "10.0.0.1", Interval: -1, Count: -1},
+		"long flood":         {Destination: "10.0.0.1", Interval: -1, Count: maxFloodCount + 1},
 		"negative interval":  {Destination: "10.0.0.1", Interval: -2},
 		"negative wait":      {Destination: "10.0.0.1", Wait: -1},
 		"oversized packet":   {Destination: "10.0.0.1", Size: 70000},
@@ -254,7 +256,7 @@ func TestHandlePingNoReplies(t *testing.T) {
 func TestHandlePingFlood(t *testing.T) {
 	useFakeHostRun(t, &fakeHostRun{lines: []string{
 		"PING 198.51.100.1 (198.51.100.1) 56(84) bytes of data.",
-		".\b \b.\b \b.\b \b",
+		"",
 		"--- 198.51.100.1 ping statistics ---",
 		"3 packets transmitted, 3 received, 0% packet loss, time 5ms",
 		"rtt min/avg/max/mdev = 0.227/0.245/0.290/0.014 ms, ipg/ewma 0.266/0.244 ms",
@@ -269,6 +271,16 @@ func TestHandlePingFlood(t *testing.T) {
 	}
 }
 
+func TestPingParserBoundsOtherLines(t *testing.T) {
+	var p pingParser
+	for i := 1; i <= 1000; i++ {
+		p.parse(fmt.Sprintf("From 10.0.0.2 icmp_seq=%d Destination Host Unreachable", i))
+	}
+	if len(p.other) != maxErrorLines || p.other[0] != "From 10.0.0.2 icmp_seq=1 Destination Host Unreachable" {
+		t.Errorf("kept %d lines starting with %q, want the first %d", len(p.other), p.other[0], maxErrorLines)
+	}
+}
+
 func TestHandlePingUnknownHost(t *testing.T) {
 	useFakeHostRun(t, &fakeHostRun{exitCode: 2, lines: []string{
 		"ping: no.such.host.invalid: Name or service not known",
@@ -280,8 +292,55 @@ func TestHandlePingUnknownHost(t *testing.T) {
 	}
 }
 
+func TestCommandError(t *testing.T) {
+	for _, tt := range []struct {
+		exitCode int
+		output   []string
+		want     codes.Code
+	}{
+		{2, []string{"ping: no.such.host.invalid: Name or service not known"}, codes.InvalidArgument},
+		{2, []string{"ping: ::1: Address family for hostname not supported"}, codes.InvalidArgument},
+		{2, []string{"ping: bind: Cannot assign requested address"}, codes.InvalidArgument},
+		{2, []string{"ping: SO_BINDTODEVICE eth9: No such device"}, codes.InvalidArgument},
+		{2, []string{"ping: unknown iface: eth9"}, codes.InvalidArgument},
+		{2, []string{"ping: bad linger time: 99999999999"}, codes.InvalidArgument},
+		{2, []string{"no.such.host.invalid: Name or service not known", "Cannot handle \"host\" cmdline arg `no.such.host.invalid' on position 1 (argc 2)"}, codes.InvalidArgument},
+		{255, []string{"Invalid VRF name"}, codes.InvalidArgument},
+		{2, []string{"ping: connect: Network is unreachable"}, codes.Unavailable},
+		{1, []string{"connect: No route to host"}, codes.Unavailable},
+		{2, []string{"ping: example.com: Temporary failure in name resolution"}, codes.Unavailable},
+		{2, []string{"example.com: Temporary failure in name resolution", "Cannot handle \"host\" cmdline arg `example.com' on position 1 (argc 2)"}, codes.Unavailable},
+		{2, []string{"ping: socket: Operation not permitted"}, codes.Internal},
+		{2, nil, codes.Internal},
+	} {
+		err := commandError("ping", tt.exitCode, tt.output)
+		if got := status.Code(err); got != tt.want {
+			t.Errorf("commandError(%d, %q) code = %v, want %v", tt.exitCode, tt.output, got, tt.want)
+		}
+	}
+}
+
+func TestCommandErrorMessage(t *testing.T) {
+	for _, tt := range []struct {
+		tool     string
+		exitCode int
+		output   []string
+		want     string
+	}{
+		{"ping", 2, []string{"ping: bind: Cannot assign requested address"}, "ping: bind: Cannot assign requested address"},
+		{"ping", 255, []string{"Invalid VRF name"}, "ping: Invalid VRF name"},
+		{"traceroute", 1, []string{"bind: Cannot assign requested address"}, "traceroute: bind: Cannot assign requested address"},
+		{"ping", 2, nil, "ping: exit code 2"},
+	} {
+		err := commandError(tt.tool, tt.exitCode, tt.output)
+		if got := status.Convert(err).Message(); got != tt.want {
+			t.Errorf("commandError(%q, %d, %q) message = %q, want %q", tt.tool, tt.exitCode, tt.output, got, tt.want)
+		}
+	}
+}
+
 func TestHandlePingUnknownVrf(t *testing.T) {
-	f := &fakeHostRun{exitCode: 1, lines: []string{"Invalid VRF name"}}
+	f := &fakeHostRun{exitCode: 255, lines: []string{"Invalid VRF name"}}
 	useFakeHostRun(t, f)
 	err := HandlePing(&syspb.PingRequest{Destination: "198.51.100.1", NetworkInstance: "Vrf_none"}, &fakePingStream{ctx: context.Background()})
 	wantCode(t, err, codes.InvalidArgument)
