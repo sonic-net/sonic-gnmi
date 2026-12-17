@@ -124,8 +124,9 @@ func RunHostCommand(ctx context.Context, command string, args []string, opts *Ru
 // RunHostCommandStream runs a command on the host like RunHostCommand, but
 // passes each line of its combined stdout and stderr to onLine as soon as it
 // is printed. The command runs until it exits or ctx is done; opts.Timeout is
-// ignored. If onLine returns an error, the command is killed and that error is
-// returned. Otherwise the command's exit code is returned.
+// ignored. If onLine returns an error, or a line is too long to read, the
+// command is killed and that error is returned. Otherwise the command's exit
+// code is returned.
 //
 // If opts.Namespaces is empty, the pid namespace is not entered: without it
 // nsenter execs the command instead of forking it, so cancelling ctx kills the
@@ -169,7 +170,6 @@ func RunHostCommandStream(ctx context.Context, command string, args []string, op
 
 	var lineErr error
 	scanner := bufio.NewScanner(r)
-	// Some lines grow long, such as the progress line of a flood ping.
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		if lineErr != nil {
@@ -178,6 +178,10 @@ func RunHostCommandStream(ctx context.Context, command string, args []string, op
 		if lineErr = onLine(scanner.Text()); lineErr != nil {
 			cancel()
 		}
+	}
+	if err := scanner.Err(); err != nil && lineErr == nil {
+		lineErr = fmt.Errorf("reading output of %s: %w", command, err)
+		cancel()
 	}
 	r.Close()
 	waitErr := cmd.Wait()
