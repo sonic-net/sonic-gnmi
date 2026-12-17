@@ -26,11 +26,27 @@ var hostCommandOpts = &exec.RunHostCommandOptions{
 	Namespaces: []string{"mount", "uts", "ipc", "net", "cgroup"},
 }
 
+// maxErrorLines bounds the tool output kept for an error message. The reason
+// for a failure comes first, and an endless ping to an unreachable host prints
+// a line for every probe.
+const maxErrorLines = 10
+
 var (
 	// Host names, IPv4 and IPv6 addresses (with an optional %zone).
 	hostArgRe = regexp.MustCompile(`^[A-Za-z0-9_.:%-]+$`)
 	// Linux interface names, which VRF devices are, are at most 15 bytes.
 	vrfNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
+
+	// Failures caused by the request: a destination that does not resolve or
+	// does not match l3protocol, a source address or interface that is not on
+	// the host, an option value the tool rejects, or a network instance that is
+	// not a VRF ("ip vrf exec" prints "Invalid VRF name").
+	requestErrorRe = regexp.MustCompile(`Name or service not known|No address associated with hostname|` +
+		`Address family for hostname not supported|Cannot assign requested address|No such device|` +
+		`^ping: unknown iface: |^ping: (bad|invalid) |^Cannot handle |^Invalid VRF name$`)
+	// Failures caused by the host's network as it is: a missing route, or no
+	// answer from the DNS server.
+	unavailableErrorRe = regexp.MustCompile(`Network is unreachable|No route to host|Temporary failure in name resolution`)
 )
 
 // validateHostArg rejects anything that is not a plain host name or address,
@@ -103,17 +119,24 @@ func runError(tool string, err error) error {
 }
 
 // commandError turns a failed ping or traceroute run into a gRPC error that
-// carries the tool's own message.
+// carries the tool's own message. The code comes from the message: ping exits
+// with 2 for any fatal error, whether or not the request caused it.
+// Unavailable is checked first: traceroute adds "Cannot handle" to every host
+// it could not resolve, including when the DNS servers did not answer.
 func commandError(tool string, exitCode int, output []string) error {
 	msg := strings.Join(output, "; ")
 	if msg == "" {
 		msg = fmt.Sprintf("exit code %d", exitCode)
 	}
-	// Both tools exit with 2 for bad arguments and unresolvable hosts. "ip vrf
-	// exec" prints "Invalid VRF name" and exits with 1, without running the
-	// tool, when the network instance is not a VRF on the host.
-	if exitCode == 2 || slices.Contains(output, "Invalid VRF name") {
-		return status.Errorf(codes.InvalidArgument, "%s: %s", tool, msg)
+	if !strings.HasPrefix(msg, tool+": ") {
+		msg = tool + ": " + msg
 	}
-	return status.Errorf(codes.Internal, "%s: %s", tool, msg)
+	code := codes.Internal
+	switch {
+	case slices.ContainsFunc(output, unavailableErrorRe.MatchString):
+		code = codes.Unavailable
+	case slices.ContainsFunc(output, requestErrorRe.MatchString):
+		code = codes.InvalidArgument
+	}
+	return status.Error(code, msg)
 }

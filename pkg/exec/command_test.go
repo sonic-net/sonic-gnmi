@@ -1,13 +1,17 @@
 package exec
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -51,6 +55,13 @@ func TestCommandHelperProcess(t *testing.T) {
 			fmt.Fprintln(os.Stdout, "tick")
 			time.Sleep(10 * time.Millisecond)
 		}
+	case "longline":
+		// Without SIGPIPE, a closed pipe does not end the helper: only being
+		// killed does.
+		signal.Ignore(syscall.SIGPIPE)
+		fmt.Fprint(os.Stdout, strings.Repeat("x", 2*1024*1024))
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
 	default:
 		os.Exit(2)
 	}
@@ -211,6 +222,19 @@ func TestRunHostCommandStreamLineError(t *testing.T) {
 	})
 	if err != stop {
 		t.Fatalf("RunHostCommandStream() error = %v, want %v", err, stop)
+	}
+	if elapsed := time.Since(start); elapsed >= 5*time.Second {
+		t.Errorf("RunHostCommandStream() elapsed = %v, want the command killed", elapsed)
+	}
+}
+
+func TestRunHostCommandStreamLineTooLong(t *testing.T) {
+	useCommandHelper(t, "longline")
+
+	start := time.Now()
+	_, err := RunHostCommandStream(context.Background(), "ping", nil, nil, func(string) error { return nil })
+	if !errors.Is(err, bufio.ErrTooLong) {
+		t.Fatalf("RunHostCommandStream() error = %v, want %v", err, bufio.ErrTooLong)
 	}
 	if elapsed := time.Since(start); elapsed >= 5*time.Second {
 		t.Errorf("RunHostCommandStream() elapsed = %v, want the command killed", elapsed)
