@@ -85,7 +85,6 @@ replace (
 	github.com/fsnotify/fsnotify => github.com/fsnotify/fsnotify v1.4.9
 	// Glog patch needs to be updated to remove this.
 	github.com/golang/glog => github.com/golang/glog v1.2.5
-	golang.org/x/crypto => golang.org/x/crypto v0.60.0
 	golang.org/x/sys => golang.org/x/sys v0.51.0
 	google.golang.org/grpc => google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf => google.golang.org/protobuf v1.36.12
