@@ -104,6 +104,11 @@ go tool cover -html=coverage.out
 - See [Test layout](../tests/README.md) for placement rules and the separate
   artifact-based E2E boundary. Pure/native build profiles are not test levels.
 
+## Code Review
+
+When reviewing a change, read [REVIEW.md](../REVIEW.md) and any `REVIEW.md` in
+each changed file's directory or its parents.
+
 ## PR Guidelines
 
 - **Commit format**: `[component]: Description`
