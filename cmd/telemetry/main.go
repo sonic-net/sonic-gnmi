@@ -342,17 +342,8 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 	if !*telemetryCfg.Insecure {
 		cfg.GetOptions = gnmi.SrvAdvConfig
 	}
-	if telemetryCfg.UserAuth.Enabled("cert") {
-		if *telemetryCfg.NoTLS {
-			log.Warning("client_auth mode cert requires TLS. Keeping cert mode enabled; certificate authentication cannot authenticate noTLS TCP peers.")
-		} else if *telemetryCfg.CaCert == "" {
-			if *telemetryCfg.Port > 0 &&
-				!telemetryCfg.UserAuth.Enabled("password") && !telemetryCfg.UserAuth.Enabled("jwt") {
-				return nil, nil, fmt.Errorf("client_auth mode cert requires ca_crt or an alternative password or jwt authentication mode")
-			}
-			telemetryCfg.UserAuth.Unset("cert")
-			log.Warning("client_auth mode cert requires ca_crt. Disabling cert mode authentication.")
-		}
+	if err := configureClientAuth(telemetryCfg); err != nil {
+		return nil, nil, err
 	}
 	cfg.UserAuth = telemetryCfg.UserAuth
 
@@ -375,6 +366,31 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 	cfg.AuthzPolicyFile = string(*telemetryCfg.AuthzPolicyFile)
 	cfg.EnableStreamMultiplexing = *telemetryCfg.EnableStreamMultiplexing
 	return telemetryCfg, cfg, nil
+}
+
+func configureClientAuth(cfg *TelemetryConfig) error {
+	if !cfg.UserAuth.Enabled("cert") {
+		return nil
+	}
+
+	if *cfg.NoTLS {
+		log.Warning("client_auth mode cert requires TLS. Keeping cert mode enabled; certificate authentication cannot authenticate noTLS TCP peers.")
+		return nil
+	}
+
+	if *cfg.CaCert != "" {
+		return nil
+	}
+
+	if *cfg.Port > 0 &&
+		!cfg.UserAuth.Enabled("password") &&
+		!cfg.UserAuth.Enabled("jwt") {
+		return fmt.Errorf("client_auth mode cert requires ca_crt or an alternative password or jwt authentication mode")
+	}
+
+	cfg.UserAuth.Unset("cert")
+	log.Warning("client_auth mode cert requires ca_crt. Disabling cert mode authentication.")
+	return nil
 }
 
 func isFlagPassed(fs *flag.FlagSet, name string) bool {
