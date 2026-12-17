@@ -68,6 +68,28 @@ func TestFakeClientMethods(t *testing.T) {
 	assert.Equal(t, "", output)
 	assert.Equal(t, "request cannot be empty", err.Error())
 
+	output, err = client.HealthzStartCheck("{}")
+	assert.NoError(t, err)
+	assert.Equal(t, FakeCheckJob, output)
+	assert.Contains(t, output, FakeCheckArtifactID)
+	assert.Contains(t, output, FakeCheckNPUArtifactID)
+	assert.Contains(t, output, FakeCheckUdumpArtifactID)
+	output, err = client.HealthzStartCheck("")
+	assert.Error(t, err)
+	assert.Equal(t, "", output)
+	assert.Equal(t, "request cannot be empty", err.Error())
+
+	output, err = client.HealthzCheckStatus(FakeCheckArtifactID)
+	assert.NoError(t, err)
+	assert.Equal(t, "READY", output)
+	output, err = client.HealthzCheckStatus("")
+	assert.Error(t, err)
+	assert.Equal(t, "", output)
+
+	output, err = client.HealthzCheckAck(FakeCheckArtifactID)
+	assert.NoError(t, err)
+	assert.Equal(t, "", output)
+
 	// --- Credentialz Fake Tests ---
 
 	t.Run("SSHCheckpoint", func(t *testing.T) {
