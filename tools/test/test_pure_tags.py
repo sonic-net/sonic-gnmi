@@ -1,11 +1,13 @@
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
-MAKEFILE = pathlib.Path(__file__).resolve().parents[2] / "pure.mk"
+CHECKER = pathlib.Path(__file__).resolve().with_name("pure_checks.py")
 CONSTRAINTS = (
+    "//go:build pure",
     "//go:build !pure",
     "//go:build\tpure",
     "//go:build\t!pure",
@@ -24,11 +26,10 @@ class PureTagPlacementTest(unittest.TestCase):
                 package.mkdir(parents=True, exist_ok=True)
                 (package / "main.go").write_text("package fixture\n")
             result = subprocess.run(
-                ["make", "-s", "-f", str(MAKEFILE), "list-packages"],
+                [sys.executable, str(CHECKER), "--root", str(root), "list-packages"],
                 cwd=root, capture_output=True, text=True, check=True,
             )
-            packages = {line.strip()[2:] for line in result.stdout.splitlines()
-                        if line.strip().startswith("- ")}
+            packages = set(result.stdout.splitlines())
             self.assertEqual(packages, {"internal/logic", "pkg/logic", "cmd/other", "cmd/telemetry/subpackage"})
 
     def check_tags(self, path, constraint):
@@ -40,7 +41,7 @@ class PureTagPlacementTest(unittest.TestCase):
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text(constraint + "\n\npackage fixture\n")
             return subprocess.run(
-                ["make", "-s", "-f", str(MAKEFILE), "check-tags"],
+                [sys.executable, str(CHECKER), "--root", str(root), "check-tags"],
                 cwd=root,
                 capture_output=True,
                 text=True,

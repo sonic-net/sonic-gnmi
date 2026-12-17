@@ -7,6 +7,22 @@ load("//tools/bazel:source_files.bzl", "source_files")
 package(default_visibility = ["//visibility:public"])
 
 py_binary(
+    name = "pure_checks",
+    srcs = ["//:tools/test/pure_checks.py"],
+    main = "pure_checks.py",
+)
+
+py_test(
+    name = "pure_checks_test",
+    size = "small",
+    srcs = [
+        "//:tools/test/pure_checks.py",
+        "//:tools/test/test_pure_tags.py",
+    ],
+    main = "test_pure_tags.py",
+)
+
+py_binary(
     name = "generate_yang",
     srcs = ["generate_yang.py"],
 )

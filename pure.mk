@@ -42,12 +42,8 @@ $(GOSEC): | $(TOOLS_BIN_DIR)
 # Discover packages under the pure roots, excluding only the native command
 # entry point. New packages (including other commands) remain covered by default.
 PURE_ROOTS := internal pkg cmd
-PURE_PACKAGES := $(filter-out cmd/telemetry,$(shell \
-	for root in $(PURE_ROOTS); do \
-		if [ -d "$$root" ]; then \
-			find "$$root" -type f -name '*.go' -print; \
-		fi; \
-	done | sed 's|/[^/]*$$||' | sort -u))
+PURE_CHECKS := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))tools/test/pure_checks.py
+PURE_PACKAGES := $(shell python3 "$(PURE_CHECKS)" list-packages --root "$(CURDIR)" --roots $(PURE_ROOTS))
 
 # You can test specific packages by setting PACKAGES=pkg/specific/package
 PACKAGES ?= $(PURE_PACKAGES)
@@ -204,20 +200,7 @@ security: $(GOSEC)
 # Keep pure build constraints under internal/adaptors rather than business logic.
 .PHONY: check-tags
 check-tags:
-	@echo "Checking pure build-tag placement..."
-	@set -e; \
-	files=$$(find $(PURE_ROOTS) -type f -name '*.go' -exec grep -El '^[[:blank:]]*//(go:build[[:blank:]]+|[[:blank:]]*\+build[[:blank:]]+).*pure' {} + 2>/dev/null || true); \
-	for file in $$files; do \
-		case "$$file" in \
-			internal/adaptors/*/provider_*.go) \
-				relative=$${file#internal/adaptors/}; \
-				case "$$relative" in */*/*) ;; *) continue ;; esac; \
-				;; \
-		esac; \
-		echo "Pure build tag is outside a direct internal adaptor provider: $$file"; \
-		exit 1; \
-	done
-	@echo "Pure build-tag placement is clean."
+	@python3 "$(PURE_CHECKS)" check-tags --root "$(CURDIR)" --roots $(PURE_ROOTS)
 
 .PHONY: check-tags-test
 check-tags-test:
