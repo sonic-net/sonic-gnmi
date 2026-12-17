@@ -2,7 +2,6 @@ package gnmi
 
 import (
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,11 +29,18 @@ type tlsPaths struct {
 // restarting the server. If the symlinks cannot be created, for example
 // because the certificate directory is read-only, the configured files are
 // read instead and Certz rotations are not served.
+//
+// While the symlinks are in use, each handshake presents the SSL profile named
+// by the CONFIG_DB leaf GNMI|gnmi:certificate_id (see servingProfilePaths),
+// and the default gnxi profile when the leaf is unset or the profile is not
+// usable.
 func RotatingTLSConfig(cfg *Config, base *tls.Config) (*tls.Config, error) {
 	paths := tlsPaths{cert: cfg.SrvCertLnk, key: cfg.SrvKeyLnk, ca: cfg.CaCertLnk}
+	serveBoundProfile := true
 	if err := linkConfiguredCerts(cfg); err != nil {
 		log.Warningf("Serving the configured certificates, gNSI Certz rotations will not take effect: %v", err)
 		paths = tlsPaths{cert: cfg.SrvCertFile, key: cfg.SrvKeyFile, ca: cfg.CaCertFile}
+		serveBoundProfile = false
 	}
 	// Report unusable credentials now rather than on the first handshake.
 	if _, err := tlsConfigFrom(paths, cfg.CaCertFile != "", base); err != nil {
@@ -42,6 +48,9 @@ func RotatingTLSConfig(cfg *Config, base *tls.Config) (*tls.Config, error) {
 	}
 	tlsCfg := base.Clone()
 	tlsCfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		if serveBoundProfile {
+			return servingTLSConfig(cfg, base)
+		}
 		return tlsConfigFrom(paths, cfg.CaCertFile != "", base)
 	}
 	return tlsCfg, nil
@@ -59,13 +68,13 @@ func linkConfiguredCerts(cfg *Config) error {
 	}
 	if !isCertzRotation(cfg.SrvCertLnk) || !isCertzRotation(cfg.SrvKeyLnk) {
 		if !linksTo(cfg.SrvCertLnk, cfg.SrvCertFile) || !linksTo(cfg.SrvKeyLnk, cfg.SrvKeyFile) {
-			if err := atomicSetSrvCertKeyPair(cfg, cfg.SrvCertFile, cfg.SrvKeyFile); err != nil {
+			if err := atomicSetSrvCertKeyPair(cfg, defaultProfile, cfg.SrvCertFile, cfg.SrvKeyFile); err != nil {
 				return fmt.Errorf("could not link the server certificate: %v", err)
 			}
 		}
 	}
 	if cfg.CaCertFile != "" && !isCertzRotation(cfg.CaCertLnk) && !linksTo(cfg.CaCertLnk, cfg.CaCertFile) {
-		if err := atomicSetCACert(cfg, cfg.CaCertFile); err != nil {
+		if err := atomicSetCACert(cfg, defaultProfile, cfg.CaCertFile); err != nil {
 			return fmt.Errorf("could not link the CA certificate: %v", err)
 		}
 	}
@@ -98,6 +107,26 @@ func tlsConfigFrom(paths tlsPaths, verifyClients bool, base *tls.Config) (*tls.C
 	muPath.RLock()
 	defer muPath.RUnlock()
 
+	return loadTLSConfig(paths, verifyClients, base)
+}
+
+// servingTLSConfig returns a copy of base serving the SSL profile that the
+// listener presents for a new connection: the one bound by certificate-id, or
+// the default profile.
+func servingTLSConfig(cfg *Config, base *tls.Config) (*tls.Config, error) {
+	muPath.RLock()
+	defer muPath.RUnlock()
+
+	// The certificate, key and CA come from the same profile: servingProfilePaths
+	// chooses a profile once for all of them.
+	p := servingProfilePaths(cfg)
+	return loadTLSConfig(tlsPaths{cert: p.Cert, key: p.Key, ca: p.CA}, cfg.CaCertFile != "", base)
+}
+
+// loadTLSConfig returns a copy of base serving the credentials in paths.
+//
+// NOTE: muPath has to be read-locked when entering this function.
+func loadTLSConfig(paths tlsPaths, verifyClients bool, base *tls.Config) (*tls.Config, error) {
 	cert, err := tls.LoadX509KeyPair(paths.cert, paths.key)
 	if err != nil {
 		return nil, fmt.Errorf("could not load server key pair: %v", err)
@@ -106,13 +135,9 @@ func tlsConfigFrom(paths tlsPaths, verifyClients bool, base *tls.Config) (*tls.C
 	tlsCfg.Certificates = []tls.Certificate{cert}
 	tlsCfg.GetConfigForClient = nil
 	if verifyClients {
-		ca, err := os.ReadFile(paths.ca)
+		certPool, err := readCertPool(paths.ca)
 		if err != nil {
-			return nil, fmt.Errorf("could not read CA certificate: %v", err)
-		}
-		certPool := x509.NewCertPool()
-		if !certPool.AppendCertsFromPEM(ca) {
-			return nil, fmt.Errorf("failed to append CA certificate %s", paths.ca)
+			return nil, err
 		}
 		tlsCfg.ClientCAs = certPool
 	}

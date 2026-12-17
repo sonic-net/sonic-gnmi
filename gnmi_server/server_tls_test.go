@@ -140,10 +140,10 @@ func TestRotatingTLSConfigServesRotation(t *testing.T) {
 	newCert, newKey := writeTLSTestCert(t, dir, "gnxi_v2_1_cert", "rotated")
 	newCA, _ := writeTLSTestCert(t, dir, "ca_gnxi_v2_1_bundle", "rotated-ca")
 	muPath.Lock()
-	if err := atomicSetSrvCertKeyPair(cfg, newCert, newKey); err != nil {
+	if err := atomicSetSrvCertKeyPair(cfg, defaultProfile, newCert, newKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicSetCACert(cfg, newCA); err != nil {
+	if err := atomicSetCACert(cfg, defaultProfile, newCA); err != nil {
 		t.Fatal(err)
 	}
 	muPath.Unlock()
@@ -196,7 +196,7 @@ func TestRotatingTLSConfigHandshake(t *testing.T) {
 	}
 	newCert, newKey := writeTLSTestCert(t, dir, "gnxi_v2_1_cert", "rotated")
 	muPath.Lock()
-	err = atomicSetSrvCertKeyPair(cfg, newCert, newKey)
+	err = atomicSetSrvCertKeyPair(cfg, defaultProfile, newCert, newKey)
 	muPath.Unlock()
 	if err != nil {
 		t.Fatal(err)
