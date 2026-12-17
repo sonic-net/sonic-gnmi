@@ -53,6 +53,7 @@ require (
 	github.com/antchfx/jsonquery v1.1.4 // indirect
 	github.com/antchfx/xmlquery v1.3.1 // indirect
 	github.com/antchfx/xpath v1.3.6 // indirect
+	github.com/bgentry/speakeasy v0.1.0 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
@@ -87,7 +88,4 @@ replace (
 	// Glog patch needs to be updated to remove this.
 	github.com/golang/glog => github.com/golang/glog v1.2.5
 	golang.org/x/crypto => golang.org/x/crypto v0.60.0
-	golang.org/x/sys => golang.org/x/sys v0.51.0
-	google.golang.org/grpc => google.golang.org/grpc v1.85.0
-	google.golang.org/protobuf => google.golang.org/protobuf v1.36.12
 )
