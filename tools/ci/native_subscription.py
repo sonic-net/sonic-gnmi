@@ -241,7 +241,6 @@ def main():
                               ("github.com/antchfx/xmlquery", "xmlquery.patch"),
                               ("github.com/antchfx/xpath", "xpath.patch")]:
             run(["patch", "-p1", "-i", str(mgmt / "patches" / patch)], cwd=vendor / module)
-        # Native gNMI intentionally omits Common's glog patch for glog 1.2.4.
         for patch in ["gnmi_path.patch", "gnmi_xpath.patch", "0002-Fix-advance-tls-build-with-go-119.patch", "0004-CloseWrite-event-support.patch"]:
             run(["patch", "-p0", "-i", str(tested / "patches" / patch)], cwd=vendor)
         (work / ("vendor-" + head + ".done")).write_text("complete\n")

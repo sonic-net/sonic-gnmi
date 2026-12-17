@@ -91,7 +91,6 @@ go_patches.module_override(
     ("github.com/fsnotify/fsnotify", "0003-fsnotify.patch"),
     ("google.golang.org/grpc/security/advancedtls", "0004-advancedtls.patch"),
 ]]
-# Native gNMI deliberately omits Common's glog.patch for glog v1.2.4.
 
 go_patches.module_override(
     patch_strip = 1,
