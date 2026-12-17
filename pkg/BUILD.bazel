@@ -1,0 +1,7 @@
+load("//tools/bazel:source_files.bzl", "source_files")
+
+# Go unit tests below this directory are plain rules_go tests. They need no
+# SONiC runtime, Redis or fixtures from //tools/bazel:native_test.bzl.
+# gazelle:map_kind go_test go_test @io_bazel_rules_go//go:def.bzl
+
+source_files()
