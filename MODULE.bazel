@@ -67,7 +67,6 @@ go_patches.module_override(
     ("github.com/fsnotify/fsnotify", "0003-fsnotify.patch"),
     ("google.golang.org/grpc/security/advancedtls", "0004-advancedtls.patch"),
 ]]
-# Native gNMI deliberately omits Common's glog.patch for glog v1.2.4.
 
 # Match the owner generators and source toolchain in this consuming root.
 bazel_dep(name = "rules_python", version = "1.9.0.sonic.2")

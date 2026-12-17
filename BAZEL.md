@@ -49,8 +49,7 @@ checked-in protocol bindings retain their existing ownership.
 `patches/bazel/0001` through `0004` preserve the existing Make/vendor changes
 with normalized patch headers. The remaining patches add only upstream Bazel
 package declarations. `python3 tools/bazel/vendor_patches.py --check` detects
-drift from the original Make patch sources. Common's old glog patch is
-intentionally omitted for gNMI's existing glog1.2.4 selection.
+drift from the original Make patch sources.
 
 ## Consumers and dependency selection
 

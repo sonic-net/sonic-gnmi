@@ -127,10 +127,7 @@ $(GO_DEPS): go.mod $(PATCHES) swsscommon_wrap $(GNOI_YANG)
 			"$$gnmi_dir"/client/flags/stringmap.go \
 			vendor/github.com/openconfig/gnmi/client/flags/
 
-# Apply patch from sonic-mgmt-common, ignore glog.patch because glog version changed
-	sed -i 's/patch -d $${DEST_DIR}\/github.com\/golang\/glog/\#patch -d $${DEST_DIR}\/github.com\/golang\/glog/g' $(MGMT_COMMON_DIR)/patches/apply.sh
 	$(MGMT_COMMON_DIR)/patches/apply.sh vendor
-	sed -i 's/#patch -d $${DEST_DIR}\/github.com\/golang\/glog/patch -d $${DEST_DIR}\/github.com\/golang\/glog/g' $(MGMT_COMMON_DIR)/patches/apply.sh
 
 	chmod -R u+w vendor
 	patch -d vendor -p0 < patches/gnmi_path.patch
