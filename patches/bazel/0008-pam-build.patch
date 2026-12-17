@@ -1,9 +1,9 @@
 diff --git a/BUILD.bazel b/BUILD.bazel
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -29,3 +29,9 @@
-     ],
+@@ -30,3 +30,9 @@
      embed = [":pam"],
+     deps = ["@com_github_bgentry_speakeasy//:speakeasy"],
  )
 +
 +filegroup(
