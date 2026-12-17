@@ -76,15 +76,11 @@ The Bazel workspace imports `go.mod` and keeps fsnotify at Make’s v1.4.9, whic
 
 ## Validation and maintenance
 
-Go unit tests under `internal/` and `pkg/` are plain rules_go `go_test`
-targets: they run without the native SONiC runtime or the race detector, and
-`bazel test //internal/... //pkg/...` needs no SONiC dependency outside their
-Go graph. Their gomonkey packages (`pkg/gnoi/file`, `pkg/gnoi/system` and
-`pkg/interceptors/dpuproxy`) disable inlining with `gc_goopts = ["-l"]`; each
-patched call is made from the package under test. `internal/adaptors/dbconfig`
-keeps its native SWSS provider test.
+Most Go unit tests under `internal/` and `pkg/` use plain rules_go `go_test`.
+Targets that link the native SWSS runtime use `native_go_test`. Its loader
+uses the declared Trixie libraries, including `libsodium.so.23`.
 
-The remaining native Go tests keep their source assertions and Make's
+Native Go tests keep their source assertions and Make's
 race-detector selection. A test-only transition disables inlining for the gomonkey graph;
 its declared external linker uses native Go's non-PIE test executable mode so
 the race detector retains its shadow-memory address range. Production
