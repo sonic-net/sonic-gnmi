@@ -16,7 +16,7 @@ require (
 	github.com/golang/glog v1.2.5
 	github.com/golang/mock v1.7.0-rc.1 // no stable v1.7.0; forced by cloud.google.com/go/spanner transitive dep
 	github.com/golang/protobuf v1.5.4
-	github.com/google/gnxi v0.0.0-20181220173256-89f51f0ce1e2
+	github.com/google/gnxi v0.0.0-20260825184829-4d4f71267f7c
 	github.com/google/go-cmp v0.7.0
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/kylelemons/godebug v1.1.0
