@@ -1127,21 +1127,36 @@ var gnsiCertzTestCases = []struct {
 		},
 	},
 	{
-		desc:    "Rotate_ConcurrentRPC_ReturnsAborted",
-		timeout: 10 * time.Second, // Set specifically for this case
+		desc: "Rotate_ConcurrentRPC_ReturnsAborted",
 		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
-			t.Skip("Flaky due to timing sensitivity in concurrent gRPC Rotate streams. Tracking: https://github.com/sonic-net/sonic-gnmi/issues/616")
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			// 1) Start the first stream to hold the certzMu lock
+			// 1) Open stream1 and wait for a response so certzMu is guaranteed held.
 			stream1, err := sc.Rotate(ctx)
 			if err != nil {
 				t.Fatalf("Failed to open first stream: %v", err)
 			}
-			defer stream1.CloseSend()
+			defer func() {
+				_ = stream1.CloseSend()
+				_, _ = stream1.Recv() // Wait for server to release certzMu.
+			}()
 
-			// 2) Attempt a second parallel stream
-			// This triggers: if !certzMu.TryLock() { log.V(0).Infof("...already in use") }
+			err = stream1.Send(&certz.RotateCertificateRequest{
+				RotateRequest: &certz.RotateCertificateRequest_GenerateCsr{
+					GenerateCsr: &certz.GenerateCSRRequest{
+						Params: &certz.CSRParams{
+							CsrSuite:   certz.CSRSuite_CSRSUITE_X509_KEY_TYPE_ECDSA_PRIME256V1_SIGNATURE_ALGORITHM_SHA_2_256,
+							CommonName: "test",
+						},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("Failed to send GenerateCsr on first stream: %v", err)
+			}
+			if _, err = stream1.Recv(); err != nil {
+				t.Fatalf("Failed to receive GenerateCsr response on first stream: %v", err)
+			}
+
+			// 2) Open stream2 while stream1 holds certzMu; expect Aborted.
 			stream2, err := sc.Rotate(ctx)
 			if err != nil {
 				t.Fatalf("Failed to open second stream: %v", err)
