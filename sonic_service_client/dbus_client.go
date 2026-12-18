@@ -406,6 +406,9 @@ func (c *DbusClient) GLOMEConfigSet(ctx context.Context, cmd string) error {
 	intName := c.intNamePrefix + modName + string(CredzGlomePushConfig)
 
 	common_utils.IncCounter(common_utils.GNSI_CREDZ_SET)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	timeout := 10 // Default timeout in seconds.
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)

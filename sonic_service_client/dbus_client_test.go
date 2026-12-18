@@ -1238,6 +1238,23 @@ func TestCredentialzDbusMethods(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
+	t.Run("GLOMEConfigSetCanceledBeforeDispatch", func(t *testing.T) {
+		calls := 0
+		dbusApiCaller = func(string, string, string, int, ...interface{}) (interface{}, error) {
+			calls++
+			return nil, nil
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		assert.ErrorIs(t, client.GLOMEConfigSet(ctx, "{}"), context.Canceled)
+
+		ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
+		cancel()
+		assert.ErrorIs(t, client.GLOMEConfigSet(ctx, "{}"), context.Canceled)
+		assert.Zero(t, calls)
+	})
+
 	t.Run("GLOMEConfigSetWithSubsecondDeadline", func(t *testing.T) {
 		dbusApiCaller = func(string, string, string, int, ...interface{}) (interface{}, error) {
 			t.Fatal("unexpected D-Bus call")

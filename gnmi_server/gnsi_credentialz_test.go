@@ -17,6 +17,7 @@ import (
 	log "github.com/golang/glog"
 	"github.com/google/go-cmp/cmp"
 	credz "github.com/openconfig/gnsi/credentialz"
+	"github.com/redis/go-redis/v9"
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
 
@@ -3016,6 +3017,29 @@ func (s *fakeRotateHostParametersStream) Recv() (*credz.RotateHostParametersRequ
 	return nil, io.EOF
 }
 
+// Rollback logs Redis errors, so an unexpected write can go unnoticed once
+// redismock's expectations are satisfied. Record attempts before failing them.
+type failingGlomeRedis struct {
+	commands [][]interface{}
+}
+
+func (h *failingGlomeRedis) record(cmds ...redis.Cmder) error {
+	for _, cmd := range cmds {
+		h.commands = append(h.commands, cmd.Args())
+	}
+	return fmt.Errorf("redis unavailable")
+}
+
+func (h *failingGlomeRedis) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h *failingGlomeRedis) ProcessHook(_ redis.ProcessHook) redis.ProcessHook {
+	return func(_ context.Context, cmd redis.Cmder) error { return h.record(cmd) }
+}
+
+func (h *failingGlomeRedis) ProcessPipelineHook(_ redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(_ context.Context, cmds []redis.Cmder) error { return h.record(cmds...) }
+}
+
 // TestGnsiCredzGlomeRollbackScope is a regression suite ensuring handleGlome
 // only rolls back state modified by the current transaction and never restores
 // a stale checkpoint left over from a previous finalized rotation.
@@ -3042,6 +3066,7 @@ func TestGnsiCredzGlomeRollbackScope(t *testing.T) {
 	setupFinalizedAB := func(t *testing.T) (*GNSICredentialzServer, *fakeGlomeDbusService, redismock.ClientMock, string) {
 		t.Helper()
 		mockClient, mock := redismock.NewClientMock()
+		t.Cleanup(func() { mockClient.Close() })
 		srv := &GNSICredentialzServer{stateDbClient: mockClient}
 
 		dbusSvc := &fakeGlomeDbusService{FakeClient: &ssc.FakeClient{}}
@@ -3074,16 +3099,35 @@ func TestGnsiCredzGlomeRollbackScope(t *testing.T) {
 			t.Fatalf("setup STATE_DB expectations not met: %v", err)
 		}
 
+		dbusSvc.setCalls = 0 // Count only the rotation under test.
 		return srv, dbusSvc, mock, dbusSvc.activeConfig
 	}
 
+	expectFailedRedisCalls := func(t *testing.T, srv *GNSICredentialzServer, want ...[]interface{}) {
+		t.Helper()
+		hook := &failingGlomeRedis{}
+		client := redis.NewClient(&redis.Options{})
+		client.AddHook(hook)
+		srv.stateDbClient = client
+		t.Cleanup(func() {
+			client.Close()
+			if diff := cmp.Diff(want, hook.commands); diff != "" {
+				t.Errorf("STATE_DB commands (-want +got): %s", diff)
+			}
+		})
+	}
+
 	t.Run("invalid request after finalized rotation does not rollback to stale backup", func(t *testing.T) {
-		srv, dbusSvc, mock, activeB := setupFinalizedAB(t)
+		srv, dbusSvc, _, activeB := setupFinalizedAB(t)
+		expectFailedRedisCalls(t, srv)
 		stream := &fakeRotateHostParametersStream{ctx: context.Background()}
 
 		err := srv.handleGlome(context.Background(), stream, makeReq("key-C", 3, "%%invalid"))
 		if status.Code(err) != codes.Aborted {
 			t.Fatalf("handleGlome() err = %v, want Aborted", err)
+		}
+		if dbusSvc.setCalls != 0 {
+			t.Errorf("GLOMEConfigSet called %d times, want 0", dbusSvc.setCalls)
 		}
 		if dbusSvc.restoreCalls != 0 {
 			t.Errorf("GLOMERestoreCheckpoint called %d times, want 0", dbusSvc.restoreCalls)
@@ -3091,13 +3135,11 @@ func TestGnsiCredzGlomeRollbackScope(t *testing.T) {
 		if dbusSvc.activeConfig != activeB {
 			t.Errorf("active host config = %q, want finalized config B %q", dbusSvc.activeConfig, activeB)
 		}
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("unexpected STATE_DB call: %v", err)
-		}
 	})
 
 	t.Run("dbus push_config error after finalized rotation does not rollback to stale backup", func(t *testing.T) {
-		srv, dbusSvc, mock, activeB := setupFinalizedAB(t)
+		srv, dbusSvc, _, activeB := setupFinalizedAB(t)
+		expectFailedRedisCalls(t, srv)
 		dbusSvc.setErr = fmt.Errorf("Invalid key")
 		stream := &fakeRotateHostParametersStream{ctx: context.Background()}
 
@@ -3105,20 +3147,20 @@ func TestGnsiCredzGlomeRollbackScope(t *testing.T) {
 		if status.Code(err) != codes.Aborted {
 			t.Fatalf("handleGlome() err = %v, want Aborted", err)
 		}
+		if dbusSvc.setCalls != 1 {
+			t.Errorf("GLOMEConfigSet called %d times, want 1", dbusSvc.setCalls)
+		}
 		if dbusSvc.restoreCalls != 0 {
 			t.Errorf("GLOMERestoreCheckpoint called %d times, want 0", dbusSvc.restoreCalls)
 		}
 		if dbusSvc.activeConfig != activeB {
 			t.Errorf("active host config = %q, want finalized config B %q", dbusSvc.activeConfig, activeB)
 		}
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("unexpected STATE_DB call: %v", err)
-		}
 	})
 
 	t.Run("STATE_DB read error restores host config without writing stale STATE_DB", func(t *testing.T) {
-		srv, dbusSvc, mock, activeB := setupFinalizedAB(t)
-		mock.ExpectHGetAll(stateDbKeyForGlome).SetErr(fmt.Errorf("redis unavailable"))
+		srv, dbusSvc, _, activeB := setupFinalizedAB(t)
+		expectFailedRedisCalls(t, srv, []interface{}{"hgetall", stateDbKeyForGlome})
 		stream := &fakeRotateHostParametersStream{ctx: context.Background()}
 
 		err := srv.handleGlome(context.Background(), stream, makeReq("key-C", 3, "https://c.example/"))
@@ -3130,9 +3172,6 @@ func TestGnsiCredzGlomeRollbackScope(t *testing.T) {
 		}
 		if dbusSvc.activeConfig != activeB {
 			t.Errorf("active host config = %q, want restored config B %q", dbusSvc.activeConfig, activeB)
-		}
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("unexpected STATE_DB call: %v", err)
 		}
 	})
 
