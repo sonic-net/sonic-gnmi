@@ -1,6 +1,8 @@
 package interceptors
 
 import (
+	"context"
+
 	log "github.com/golang/glog"
 	"github.com/sonic-net/sonic-gnmi/pkg/interceptors/dpuproxy"
 	"google.golang.org/grpc"
@@ -8,14 +10,16 @@ import (
 
 // ServerChain represents a configured interceptor chain with cleanup capabilities.
 type ServerChain struct {
+	logger  *rpcCompletionLogger
 	chain   *Chain
 	cleanup func() error
 }
 
 // NewServerChain creates a complete interceptor chain for the gNMI server.
-// It includes RPC completion logging and DPU proxying with Redis-based DPU resolution.
+// It includes RPC completion logging, forward authorization, and DPU proxying
+// with Redis-based DPU resolution.
 // Returns the chain and a cleanup function that must be called during shutdown.
-func NewServerChain() (*ServerChain, error) {
+func NewServerChain(authorizeForward func(context.Context, bool) (context.Context, error)) (*ServerChain, error) {
 	// Create Redis clients for DPU info resolution from both StateDB and ConfigDB
 	stateRedisClient := dpuproxy.NewRedisClient(dpuproxy.DefaultRedisSocket, dpuproxy.StateDB)
 	stateRedisAdapter := dpuproxy.NewGoRedisAdapter(stateRedisClient)
@@ -33,8 +37,7 @@ func NewServerChain() (*ServerChain, error) {
 		return nil
 	})
 
-	// Keep completion logging outside the DPU proxy so it records forwarded and rejected RPCs.
-	chain := NewChain(newRPCCompletionLogger(sink), dpuProxy)
+	chain := NewChain(NewDPUForwardAuth(authorizeForward), dpuProxy)
 
 	// Create cleanup function to close Redis clients
 	cleanup := func() error {
@@ -61,16 +64,24 @@ func NewServerChain() (*ServerChain, error) {
 	}
 
 	return &ServerChain{
+		logger:  newRPCCompletionLogger(sink),
 		chain:   chain,
 		cleanup: cleanup,
 	}, nil
 }
 
 // GetServerOptions returns gRPC server options with all interceptors configured.
+// It reserves the single unary/stream interceptor slots for completion logging;
+// callers adding interceptors must use grpc.Chain*Interceptor options.
+// Effective order: completion logger -> global Authz -> forward auth -> proxy -> handler.
 func (sc *ServerChain) GetServerOptions() []grpc.ServerOption {
 	return []grpc.ServerOption{
-		grpc.UnaryInterceptor(sc.chain.UnaryInterceptor()),
-		grpc.StreamInterceptor(sc.chain.StreamInterceptor()),
+		// gRPC runs single interceptors before all chained interceptors, including
+		// the global Authz policy prepended by NewServer.
+		grpc.UnaryInterceptor(sc.logger.UnaryInterceptor()),
+		grpc.StreamInterceptor(sc.logger.StreamInterceptor()),
+		grpc.ChainUnaryInterceptor(sc.chain.UnaryInterceptor()),
+		grpc.ChainStreamInterceptor(sc.chain.StreamInterceptor()),
 	}
 }
 

@@ -599,7 +599,7 @@ func startGNMIServer(telemetryCfg *TelemetryConfig, cfg *gnmi.Config, serverCont
 
 		// Setup interceptor chain (includes DPU proxy with Redis-based routing)
 		var err error
-		currentServerChain, err = interceptors.NewServerChain()
+		currentServerChain, err = interceptors.NewServerChain(gnmi.NewDPUForwardAuthorizer(cfg))
 		if err != nil {
 			log.Errorf("Failed to create interceptor chain: %v", err)
 			return

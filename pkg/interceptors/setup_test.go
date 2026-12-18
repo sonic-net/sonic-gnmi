@@ -2,10 +2,12 @@ package interceptors
 
 import (
 	"testing"
+
+	"github.com/sonic-net/sonic-gnmi/pkg/interceptors/dpuproxy"
 )
 
 func TestNewServerChain(t *testing.T) {
-	chain, err := NewServerChain()
+	chain, err := NewServerChain(nil)
 	if err != nil {
 		t.Fatalf("NewServerChain() failed: %v", err)
 	}
@@ -21,32 +23,25 @@ func TestNewServerChain(t *testing.T) {
 	if chain.chain == nil {
 		t.Error("ServerChain has nil internal chain")
 	}
+	if len(chain.chain.interceptors) != 2 {
+		t.Fatalf("production chain must contain forward auth then proxy: %v", chain.chain.interceptors)
+	}
+	if _, ok := chain.chain.interceptors[0].(*DPUForwardAuth); !ok {
+		t.Fatal("production chain must authorize before routing")
+	}
+	if _, ok := chain.chain.interceptors[1].(*dpuproxy.DPUProxy); !ok {
+		t.Fatal("production chain must route after authorization")
+	}
+	if chain.logger == nil {
+		t.Error("ServerChain has nil completion logger")
+	}
 	if chain.cleanup == nil {
 		t.Error("ServerChain has nil cleanup function")
 	}
 }
 
-func TestNewServerChainStartsWithCompletionLogger(t *testing.T) {
-	serverChain, err := NewServerChain()
-	if err != nil {
-		t.Fatalf("NewServerChain() failed: %v", err)
-	}
-	defer func() {
-		if closeErr := serverChain.Close(); closeErr != nil {
-			t.Errorf("Failed to close server chain: %v", closeErr)
-		}
-	}()
-
-	if len(serverChain.chain.interceptors) < 2 {
-		t.Fatalf("server chain has %d interceptors, want completion logger and DPU proxy", len(serverChain.chain.interceptors))
-	}
-	if _, ok := serverChain.chain.interceptors[0].(*rpcCompletionLogger); !ok {
-		t.Fatalf("first server interceptor is %T, want *rpcCompletionLogger", serverChain.chain.interceptors[0])
-	}
-}
-
 func TestServerChain_GetServerOptions(t *testing.T) {
-	chain, err := NewServerChain()
+	chain, err := NewServerChain(nil)
 	if err != nil {
 		t.Fatalf("NewServerChain() failed: %v", err)
 	}
@@ -61,8 +56,8 @@ func TestServerChain_GetServerOptions(t *testing.T) {
 		t.Error("GetServerOptions() returned empty options")
 	}
 
-	// Verify we get both unary and stream interceptors
-	expectedOptCount := 2 // unary + stream interceptor
+	// Completion logging uses the outer slots; proxying uses chained slots.
+	expectedOptCount := 4
 	if len(opts) != expectedOptCount {
 		t.Errorf("Expected %d server options, got %d", expectedOptCount, len(opts))
 	}
@@ -76,7 +71,7 @@ func TestServerChain_GetServerOptions(t *testing.T) {
 }
 
 func TestServerChain_Close(t *testing.T) {
-	chain, err := NewServerChain()
+	chain, err := NewServerChain(nil)
 	if err != nil {
 		t.Fatalf("NewServerChain() failed: %v", err)
 	}
@@ -106,7 +101,7 @@ func TestServerChain_CloseNilCleanup(t *testing.T) {
 }
 
 func TestServerChain_GetServerOptionsAfterClose(t *testing.T) {
-	chain, err := NewServerChain()
+	chain, err := NewServerChain(nil)
 	if err != nil {
 		t.Fatalf("NewServerChain() failed: %v", err)
 	}

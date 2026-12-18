@@ -12,11 +12,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
+	gnoifile "github.com/openconfig/gnoi/file"
+	system "github.com/openconfig/gnoi/system"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/authz"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -219,6 +223,175 @@ func TestRPCLoggerEndToEnd(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for RPC access log")
+	}
+}
+
+type completionPolicyServer struct {
+	gnmipb.UnimplementedGNMIServer
+	system.UnimplementedSystemServer
+	calls atomic.Int32
+}
+
+func (s *completionPolicyServer) Get(context.Context, *gnmipb.GetRequest) (*gnmipb.GetResponse, error) {
+	s.calls.Add(1)
+	return &gnmipb.GetResponse{}, nil
+}
+
+func (s *completionPolicyServer) Set(context.Context, *gnmipb.SetRequest) (*gnmipb.SetResponse, error) {
+	s.calls.Add(1)
+	return &gnmipb.SetResponse{}, nil
+}
+
+func (s *completionPolicyServer) Time(context.Context, *system.TimeRequest) (*system.TimeResponse, error) {
+	s.calls.Add(1)
+	return &system.TimeResponse{}, nil
+}
+
+type completionPolicyFileServer struct {
+	gnoifile.UnimplementedFileServer
+	calls *atomic.Int32
+}
+
+func (s *completionPolicyFileServer) Put(stream gnoifile.File_PutServer) error {
+	s.calls.Add(1)
+	return stream.SendAndClose(&gnoifile.PutResponse{})
+}
+
+func TestServerChainLogsGlobalPolicyResults(t *testing.T) {
+	for _, policyMode := range []string{"deny", "allow", "disabled"} {
+		for _, rpc := range []struct {
+			method    string
+			stream    bool
+			forwarded bool
+			invoke    func(context.Context, *grpc.ClientConn) error
+		}{
+			{method: "/gnmi.gNMI/Get", invoke: func(ctx context.Context, conn *grpc.ClientConn) error {
+				_, err := gnmipb.NewGNMIClient(conn).Get(ctx, &gnmipb.GetRequest{})
+				return err
+			}},
+			{method: "/gnmi.gNMI/Set", invoke: func(ctx context.Context, conn *grpc.ClientConn) error {
+				_, err := gnmipb.NewGNMIClient(conn).Set(ctx, &gnmipb.SetRequest{})
+				return err
+			}},
+			{method: "/gnoi.system.System/Time", invoke: func(ctx context.Context, conn *grpc.ClientConn) error {
+				_, err := system.NewSystemClient(conn).Time(ctx, &system.TimeRequest{})
+				return err
+			}},
+			{method: "/gnoi.file.File/Put", stream: true, invoke: func(ctx context.Context, conn *grpc.ClientConn) error {
+				stream, err := gnoifile.NewFileClient(conn).Put(ctx)
+				if err != nil {
+					return err
+				}
+				_, err = stream.CloseAndRecv()
+				return err
+			}},
+			{method: "/gnoi.system.System/Time", forwarded: true, invoke: func(ctx context.Context, conn *grpc.ClientConn) error {
+				_, err := system.NewSystemClient(conn).Time(ctx, &system.TimeRequest{})
+				return err
+			}},
+			{method: "/gnoi.file.File/Put", stream: true, forwarded: true, invoke: func(ctx context.Context, conn *grpc.ClientConn) error {
+				stream, err := gnoifile.NewFileClient(conn).Put(ctx)
+				if err != nil {
+					return err
+				}
+				_, err = stream.CloseAndRecv()
+				return err
+			}},
+		} {
+			name := policyMode + rpc.method
+			if rpc.forwarded {
+				name += "/forwarded"
+			}
+			t.Run(name, func(t *testing.T) {
+				var authCalls atomic.Int32
+				serverChain, err := NewServerChain(func(ctx context.Context, _ bool) (context.Context, error) {
+					authCalls.Add(1)
+					// Never resolve a DPU or contact a backend in this audit test.
+					return ctx, status.Error(codes.PermissionDenied, "forward authorization denied")
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { serverChain.Close() })
+				// Each case gets fresh method/code buckets, including Time and Put.
+				capture := &completionCapture{}
+				serverChain.logger.sink = capture.sink
+				var proxyCalls []string
+				serverChain.chain.interceptors = append([]Interceptor{
+					&mockInterceptor{name: "proxy", calls: &proxyCalls},
+				}, serverChain.chain.interceptors...)
+				var opts []grpc.ServerOption
+				if policyMode != "disabled" {
+					path := "*"
+					if policyMode == "deny" {
+						path = "/unrelated.Service/*"
+					}
+					policy, err := authz.NewStatic(fmt.Sprintf(
+						`{"name":"audit","allow_rules":[{"name":"allowed","request":{"paths":[%q]}}]}`, path))
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Match NewServer: global policy options precede ServerChain options.
+					opts = append(opts, grpc.ChainUnaryInterceptor(policy.UnaryInterceptor),
+						grpc.ChainStreamInterceptor(policy.StreamInterceptor))
+				}
+				opts = append(opts, serverChain.GetServerOptions()...)
+				server := grpc.NewServer(opts...)
+				backend := &completionPolicyServer{}
+				gnmipb.RegisterGNMIServer(server, backend)
+				system.RegisterSystemServer(server, backend)
+				gnoifile.RegisterFileServer(server, &completionPolicyFileServer{calls: &backend.calls})
+				listener, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				go server.Serve(listener)
+				t.Cleanup(server.Stop)
+				conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { conn.Close() })
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if rpc.forwarded {
+					ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs(
+						"x-sonic-ss-target-type", "dpu", "x-sonic-ss-target-index", "0"))
+				}
+				wantCode := codes.OK
+				var wantProxy, wantAuth, wantBackend int32
+				if policyMode == "deny" {
+					wantCode = codes.PermissionDenied
+				} else {
+					wantProxy = 1
+					if rpc.forwarded {
+						wantCode = codes.PermissionDenied
+						wantAuth = 1
+					} else {
+						wantBackend = 1
+					}
+				}
+				if err := rpc.invoke(ctx, conn); status.Code(err) != wantCode {
+					t.Fatalf("RPC error = %v, want %v", err, wantCode)
+				}
+				lines, _, _ := capture.snapshot()
+				if len(proxyCalls) != int(wantProxy) || authCalls.Load() != wantAuth || backend.calls.Load() != wantBackend {
+					t.Errorf("proxy/auth/backend calls = %d/%d/%d, want %d/%d/%d",
+						len(proxyCalls), authCalls.Load(), backend.calls.Load(), wantProxy, wantAuth, wantBackend)
+				}
+				if len(lines) != 1 {
+					t.Fatalf("got %d completion records, want exactly one: %v", len(lines), lines)
+				}
+				got := parseAccessLog(t, lines[0])
+				wantType := "unary"
+				if rpc.stream {
+					wantType = "stream"
+				}
+				if got.Method != rpc.method || got.Code != wantCode.String() || got.RPCType != wantType {
+					t.Errorf("completion = %+v, want %s %s %s", got, rpc.method, wantCode, wantType)
+				}
+			})
+		}
 	}
 }
 

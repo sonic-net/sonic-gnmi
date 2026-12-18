@@ -610,14 +610,17 @@ func NewServer(config *Config, tlsOpts []grpc.ServerOption, commonOpts []grpc.Se
 	// Set authorization policy.
 	var authzWatcher *authz.FileWatcherInterceptor
 	if config.AuthzPolicy {
-		authzWatcher, err := authz.NewFileWatcher(config.AuthzPolicyFile, authzRefreshingInterval)
+		watcher, err := authz.NewFileWatcher(config.AuthzPolicyFile, authzRefreshingInterval)
 		if err != nil {
 			return nil, err
 		} else {
-			commonOpts = append(commonOpts, grpc.ChainStreamInterceptor(
-				authzWatcher.StreamInterceptor))
-			commonOpts = append(commonOpts, grpc.ChainUnaryInterceptor(
-				authzWatcher.UnaryInterceptor))
+			authzWatcher = watcher
+			// Policy must run before interceptors that can short-circuit handlers,
+			// including DPU forwarding.
+			commonOpts = append([]grpc.ServerOption{
+				grpc.ChainStreamInterceptor(watcher.StreamInterceptor),
+				grpc.ChainUnaryInterceptor(watcher.UnaryInterceptor),
+			}, commonOpts...)
 		}
 	}
 
@@ -909,6 +912,28 @@ func isUnixPeer(ctx context.Context) bool {
 	}
 	_, ok = pr.Addr.(*net.UnixAddr)
 	return ok
+}
+
+// NewDPUForwardAuthorizer applies the local gNOI permissions before proxying.
+// TCP forwarding requires application authentication even in no-auth mode.
+func NewDPUForwardAuthorizer(config *Config) func(context.Context, bool) (context.Context, error) {
+	return func(ctx context.Context, writeAccess bool) (context.Context, error) {
+		if config == nil {
+			return ctx, status.Error(codes.Unauthenticated, "DPU forwarding requires authentication configuration")
+		}
+		ctx, err := authenticate(config, ctx, "gnoi", writeAccess)
+		if err != nil || isUnixPeer(ctx) {
+			return ctx, err
+		}
+		rc, ctx := common_utils.GetContext(ctx)
+		if !rc.Auth.AuthEnabled {
+			return ctx, status.Error(codes.Unauthenticated, "DPU forwarding requires application authentication over TCP")
+		}
+		if err := checkRequiredRoleAccess(&rc.Auth, "gnoi", writeAccess); err != nil {
+			return ctx, status.Error(codes.PermissionDenied, err.Error())
+		}
+		return ctx, nil
+	}
 }
 
 func containsBGPRunningConfigPath(prefix *gnmipb.Path, paths []*gnmipb.Path) bool {
