@@ -2,6 +2,7 @@ package host_service
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"reflect"
 	"strings"
@@ -79,6 +80,8 @@ type DbusClient struct {
 	busPathPrefix string
 	intNamePrefix string
 	channel       chan struct{}
+	// A Credentialz rotation uses one client from push through Finalize.
+	glomeCheckpointID string
 }
 
 func NewDbusClient() (Service, error) {
@@ -409,7 +412,7 @@ func (c *DbusClient) GLOMEConfigSet(ctx context.Context, cmd string) error {
 	timeout := 10 // Default timeout in seconds.
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if remaining < time.Second { // DbusApi accepts only whole seconds.
 			return context.DeadlineExceeded
 		}
 		timeout = int(remaining.Seconds())
@@ -417,7 +420,21 @@ func (c *DbusClient) GLOMEConfigSet(ctx context.Context, cmd string) error {
 			timeout = 10
 		}
 	}
-	_, err := dbusApiCaller(busName, busPath, intName, timeout, cmd)
+	c.glomeCheckpointID = rand.Text()
+	_, err := dbusApiCaller(busName, busPath, intName+"_tracked", timeout, cmd, c.glomeCheckpointID)
+	if e, ok := err.(dbus.Error); ok && e.Name == dbus.ErrMsgUnknownMethod.Name {
+		// An older host never dispatched the tracked push. Only this error
+		// permits trying the legacy method without risking a second write.
+		c.glomeCheckpointID = ""
+		_, err = dbusApiCaller(busName, busPath, intName, timeout, cmd)
+		return err
+	}
+	if err != nil {
+		// A failed or timed-out push may already have changed the live file.
+		if restoreErr := c.GLOMERestoreCheckpoint(context.WithoutCancel(ctx)); restoreErr != nil {
+			return fmt.Errorf("%w (GLOME recovery failed: %v)", err, restoreErr)
+		}
+	}
 	return err
 }
 
@@ -464,6 +481,10 @@ func (c *DbusClient) GLOMERestoreCheckpoint(ctx context.Context) error {
 		if timeout > 10 {
 			timeout = 10
 		}
+	}
+	if c.glomeCheckpointID != "" {
+		_, err := dbusApiCaller(busName, busPath, c.intNamePrefix+modName+".restore_if_current", min(timeout, 10), c.glomeCheckpointID)
+		return err
 	}
 	_, err := dbusApiCaller(busName, busPath, intName, timeout)
 	return err
