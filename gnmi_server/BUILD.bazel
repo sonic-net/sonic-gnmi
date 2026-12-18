@@ -52,6 +52,7 @@ go_library(
         "//pkg/gnoi/os",
         "//pkg/gnoi/system",
         "//pkg/hostfs",
+        "//pkg/ipdenylist",
         "//pkg/pathblacklist",
         "//pkg/server/operational-handler",
         "//proto",
@@ -161,6 +162,7 @@ native_go_test(
         "transl_sub_test.go",
         "virtual_db_test.go",
         "watermark_telemetry_interval_cli_test.go",
+        "write_denylist_rpc_test.go",
     ],
     embed = [":gnmi_server"],
     deps = [
@@ -173,6 +175,7 @@ native_go_test(
         "//pkg/gnoi/debug",
         "//pkg/gnoi/file",
         "//pkg/gnoi/system",
+        "//pkg/ipdenylist",
         "//pkg/pathblacklist",
         "//proto",
         "//proto/gnoi",

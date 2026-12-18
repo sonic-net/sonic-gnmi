@@ -21,6 +21,7 @@ import (
 	"io"
 	"io/ioutil"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1532,6 +1533,47 @@ func TestNoTLSRequiresLoopbackAddress(t *testing.T) {
 func TestMain(m *testing.M) {
 	defer test_utils.MemLeakCheck()
 	m.Run()
+}
+
+func TestWriteDenyCIDRsFlag(t *testing.T) {
+	originalArgs := os.Args
+	t.Cleanup(func() { os.Args = originalArgs })
+	baseArgs := []string{"cmd", "-port", "9090", "-noTLS", "-bind_address", "127.0.0.1"}
+	withCIDRs := func(value string) []string {
+		return append(append([]string{}, baseArgs...), "-write_deny_cidrs", value)
+	}
+	for _, tt := range []struct {
+		name    string
+		args    []string
+		wantErr bool
+		deny    bool
+	}{
+		{name: "flag not passed", args: baseArgs},
+		{name: "whitespace", args: withCIDRs("  ")},
+		{name: "IPv4 and IPv6", args: withCIDRs("192.0.2.0/24,2001:db8::/32"), deny: true},
+		{name: "invalid CIDR", args: withCIDRs("192.0.2.0/33"), wantErr: true},
+		{name: "empty entry", args: withCIDRs("192.0.2.0/24,"), wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			os.Args = tt.args
+			fs := flag.NewFlagSet("testWriteDenyCIDRs", flag.ContinueOnError)
+			_, cfg, err := setupFlags(fs)
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "write_deny_cidrs") {
+					t.Fatalf("expected write_deny_cidrs error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ip := range []string{"192.0.2.1", "2001:db8::1"} {
+				if got := cfg.WriteDenylist.Denies(&net.TCPAddr{IP: net.ParseIP(ip)}); got != tt.deny {
+					t.Errorf("Denies(%s) = %t, want %t", ip, got, tt.deny)
+				}
+			}
+		})
+	}
 }
 
 func TestPathsBlacklistFlag(t *testing.T) {

@@ -99,6 +99,7 @@ filegroup(
         "//pkg/hostfs:owner_source_files",
         "//pkg/interceptors:owner_source_files",
         "//pkg/interceptors/dpuproxy:owner_source_files",
+        "//pkg/ipdenylist:owner_source_files",
         "//pkg/pathblacklist:owner_source_files",
         "//pkg/server/operational-handler:owner_source_files",
         "//proto:owner_source_files",

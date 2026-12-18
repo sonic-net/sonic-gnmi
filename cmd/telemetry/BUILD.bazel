@@ -11,6 +11,7 @@ go_library(
         "//common_utils",
         "//gnmi_server",
         "//pkg/interceptors",
+        "//pkg/ipdenylist",
         "//pkg/pathblacklist",
         "//testdata/tls",
         "@com_github_fsnotify_fsnotify//:fsnotify",

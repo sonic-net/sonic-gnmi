@@ -21,6 +21,7 @@ import (
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	gnmi "github.com/sonic-net/sonic-gnmi/gnmi_server"
 	"github.com/sonic-net/sonic-gnmi/pkg/interceptors"
+	"github.com/sonic-net/sonic-gnmi/pkg/ipdenylist"
 	"github.com/sonic-net/sonic-gnmi/pkg/pathblacklist"
 	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
 
@@ -83,6 +84,7 @@ type TelemetryConfig struct {
 	MaxRecvMsgSize           *int
 	MaxSendMsgSize           *int
 	PathsBlacklistFile       *string
+	WriteDenyCIDRs           *string
 }
 
 func main() {
@@ -226,6 +228,7 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 		MaxRecvMsgSize:           fs.Int("max_recv_msg_size", 4*1024*1024, "Maximum message size in bytes that the server can receive"),
 		MaxSendMsgSize:           fs.Int("max_send_msg_size", 4*1024*1024, "Maximum message size in bytes that the server can send"),
 		PathsBlacklistFile:       fs.String("paths_blacklist", "", "File with blacklisted gNMI paths, one 'TARGET PATH' entry per line. Requests referencing these paths are rejected. Empty disables the blacklist."),
+		WriteDenyCIDRs:           fs.String("write_deny_cidrs", "", "Comma-separated IPv4/IPv6 CIDRs whose TCP clients are denied gNMI Set and gNOI/gNSI write RPCs. Empty disables the denylist."),
 	}
 
 	fs.Var(&telemetryCfg.UserAuth, "client_auth", "Client auth mode(s) - none,cert,password")
@@ -289,6 +292,11 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 	gnmi.JwtValidInt = time.Duration(*telemetryCfg.JwtValInt * uint64(time.Second))
 
 	cfg := &gnmi.Config{}
+	writeDenylist, err := ipdenylist.Parse(*telemetryCfg.WriteDenyCIDRs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid write_deny_cidrs: %w", err)
+	}
+	cfg.WriteDenylist = writeDenylist
 	cfg.Port = int64(*telemetryCfg.Port)
 	cfg.UnixSocket = *telemetryCfg.UnixSocket
 	cfg.EnableTranslibWrite = bool(*telemetryCfg.GnmiTranslibWrite)

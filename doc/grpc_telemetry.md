@@ -106,6 +106,46 @@ map and `RPC_COMPLETION_SUMMARY` path as other RPCs, with 60 records/hour and bu
 does not reach the glog sink; its common summary reports method, code, and
 suppressed count.
 
+## Denying gNMI and gNOI writes by source IP
+
+Pass `--write_deny_cidrs` a comma-separated list of IPv4 or IPv6 CIDRs:
+
+```sh
+telemetry ... --write_deny_cidrs '192.0.2.0/24,2001:db8::/32'
+```
+
+The list is read once at startup; restart telemetry to change it. Matching TCP
+peers receive `PermissionDenied` for:
+
+- every gNMI Set request (update, replace, and delete), including native and
+  translib writes and authentication bypass paths;
+- every gNOI, gNSI, and SONiC gNOI RPC that requires write access, the same
+  RPCs that a read-only role cannot call. Examples are System Reboot,
+  CancelReboot, KillProcess, and SetPackage; File Put and Remove; OS Install
+  and Activate; Containerz Deploy; Factory Reset; Certz, Authz, Pathz, and
+  Credentialz Rotate; and the SONiC image, config, and neighbor operations.
+  This includes requests forwarded to a DPU.
+
+Get, Subscribe, Capabilities, and read-only gNOI RPCs such as System Time, OS
+Verify, File Get and Stat, and Healthz Get are unchanged. A few non-mutating
+RPCs already require write access, such as System RebootStatus and SONiC JWT
+Refresh, so they are denied as well; SONiC JWT Authenticate still issues tokens.
+The check runs before authentication, so valid credentials or a read-write role
+do not override it. Existing authentication and authorization requirements
+still apply to sources outside the denylist. Unix domain socket requests are
+unaffected.
+
+An omitted, empty, or whitespace-only value disables the denylist. Surrounding
+whitespace on each CIDR is ignored; malformed CIDRs or empty entries within a
+nonempty list prevent startup. Use `/32` for a single IPv4 address or `/128` for
+a single IPv6 address. IPv4-mapped IPv6 peers also match IPv4 CIDRs.
+
+The policy uses the transport peer address, not client-supplied metadata or
+forwarded headers. Behind a proxy or NAT, it sees the proxy or translated source
+address. When enabled, missing or unsupported peer addresses are denied for
+write RPCs. Embedded servers can supply the parsed policy through
+`Config.WriteDenylist`.
+
 # gRPC operations for system telemetry in SONiC
 As mentioned at the beginning, SONiC gRPC data telemetry is largely based on gNMI protocol,  the GetRquest/GetResponse and SubscribeRequest/SubscribeResponse RPC have been implemented. Since SONiC doesn't have complete YANG data model yet, the DB, TABLE, KEY and Field path hierarchy is used as path to uniquely identify the configuration/state and counter data.
 
