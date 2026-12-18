@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"github.com/Workiva/go-datastructures/queue"
 	log "github.com/golang/glog"
+	"github.com/golang/protobuf/proto"
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
+	pathz "github.com/openconfig/gnsi/pathz"
 	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -42,6 +44,7 @@ type Client struct {
 	closed                   bool
 	q                        *queue.PriorityQueue
 	subscribe                *gnmipb.SubscriptionList
+	checkPathAccess          pathAccess
 	// Wait for all sub go routine to finish
 	w        sync.WaitGroup
 	fatal    bool
@@ -62,6 +65,20 @@ var connectionManagerMu sync.Mutex // Protects connectionManager initialization
 
 // Global counter for unique client IDs
 var clientIDCounter uint64
+
+type pathCheckedStream struct {
+	gnmipb.GNMI_SubscribeServer
+	check func() error
+}
+
+type pathAccessError struct{ error }
+
+func (s pathCheckedStream) Send(response *gnmipb.SubscribeResponse) error {
+	if err := s.check(); err != nil {
+		return pathAccessError{err}
+	}
+	return s.GNMI_SubscribeServer.Send(response)
+}
 
 // NewClient returns a new initialized client.
 func NewClient(addr net.Addr) *Client {
@@ -175,6 +192,25 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 	if err != nil {
 		return grpc.Errorf(codes.NotFound, "Invalid subscription path: %v %q", err, query)
 	}
+	checkPaths := func() error { return nil }
+	if c.checkPathAccess != nil {
+		rpcCtx := ctx
+		var policyPrefix *gnmipb.Path
+		if prefix != nil {
+			policyPrefix = proto.Clone(prefix).(*gnmipb.Path)
+		}
+		policyPaths := make([]*gnmipb.Path, len(paths))
+		for i, path := range paths {
+			if path != nil {
+				policyPaths[i] = proto.Clone(path).(*gnmipb.Path)
+			}
+		}
+		checkPaths = func() error { return c.checkPathAccess(rpcCtx, policyPrefix, policyPaths, pathz.Mode_MODE_READ) }
+		if err := checkPaths(); err != nil {
+			return err
+		}
+		stream = pathCheckedStream{stream, checkPaths}
+	}
 
 	if o, err := ParseOrigin(paths); err != nil {
 		return err // origin conflict within paths
@@ -268,8 +304,10 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 	reauthStop := make(chan struct{})
 	reauthErr := make(chan error, 1)
 	go monitorAuthentication(stream.Context(), subscribeReauthInterval, func() error {
-		_, err := authenticate(config, stream.Context(), authTarget, false)
-		return err
+		if _, err := authenticate(config, stream.Context(), authTarget, false); err != nil {
+			return err
+		}
+		return checkPaths()
 	}, c.Close, reauthStop, reauthErr)
 	go c.recv(stream)
 	err = c.send(stream, dc)
@@ -283,6 +321,9 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 	default:
 	}
 	if err != nil {
+		if policyErr, ok := err.(pathAccessError); ok {
+			return policyErr.error
+		}
 		return grpc.Errorf(codes.InvalidArgument, "%s", err)
 	}
 	return nil
