@@ -2530,7 +2530,7 @@ var glomeTests = []struct {
 				return err
 			})
 			runRotateHostParameters("GlomeRequest", ch, t,
-				[]mockDBusMessage{glomeRestoreDbusMessage},
+				[]mockDBusMessage{},
 				func() error {
 					if err = rhpClient.Send(&credz.RotateHostParametersRequest{
 						Request: &credz.RotateHostParametersRequest_Glome{
@@ -2567,7 +2567,7 @@ var glomeTests = []struct {
 				return err
 			})
 			runRotateHostParameters("GlomeRequest", ch, t,
-				[]mockDBusMessage{glomeRestoreDbusMessage},
+				[]mockDBusMessage{},
 				func() error {
 					if err = rhpClient.Send(&credz.RotateHostParametersRequest{
 						Request: &credz.RotateHostParametersRequest_Glome{
@@ -2952,4 +2952,240 @@ func TestWriteGlomeConfigMetadataToStateDB(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fakeGlomeDbusService struct {
+	*ssc.FakeClient
+	activeConfig string
+	backupConfig string
+	hasBackup    bool
+	setErr       error
+	setCalls     int
+	restoreCalls int
+}
+
+func (f *fakeGlomeDbusService) GLOMEConfigSet(ctx context.Context, cmd string) error {
+	f.setCalls++
+	if f.setErr != nil {
+		return f.setErr
+	}
+	f.backupConfig = f.activeConfig
+	f.hasBackup = true
+	f.activeConfig = cmd
+	return nil
+}
+
+func (f *fakeGlomeDbusService) GLOMERestoreCheckpoint(ctx context.Context) error {
+	f.restoreCalls++
+	if f.hasBackup {
+		f.activeConfig = f.backupConfig
+	}
+	return nil
+}
+
+func (f *fakeGlomeDbusService) Close() error { return nil }
+
+type fakeRotateHostParametersStream struct {
+	grpc.ServerStream
+	ctx      context.Context
+	recvReqs []*credz.RotateHostParametersRequest
+	recvErr  error
+	sendErr  error
+	sent     []*credz.RotateHostParametersResponse
+}
+
+func (s *fakeRotateHostParametersStream) Context() context.Context { return s.ctx }
+
+func (s *fakeRotateHostParametersStream) Send(resp *credz.RotateHostParametersResponse) error {
+	if s.sendErr != nil {
+		return s.sendErr
+	}
+	s.sent = append(s.sent, resp)
+	return nil
+}
+
+func (s *fakeRotateHostParametersStream) Recv() (*credz.RotateHostParametersRequest, error) {
+	if len(s.recvReqs) > 0 {
+		req := s.recvReqs[0]
+		s.recvReqs = s.recvReqs[1:]
+		return req, nil
+	}
+	if s.recvErr != nil {
+		return nil, s.recvErr
+	}
+	return nil, io.EOF
+}
+
+// TestGnsiCredzGlomeRollbackScope is a regression suite ensuring handleGlome
+// only rolls back state modified by the current transaction and never restores
+// a stale checkpoint left over from a previous finalized rotation.
+func TestGnsiCredzGlomeRollbackScope(t *testing.T) {
+	makeReq := func(key string, version int32, urlPrefix string) *credz.RotateHostParametersRequest {
+		return &credz.RotateHostParametersRequest{
+			Request: &credz.RotateHostParametersRequest_Glome{
+				Glome: &credz.GlomeRequest{
+					Enabled:    true,
+					Key:        key,
+					KeyVersion: version,
+					UrlPrefix:  urlPrefix,
+				},
+			},
+		}
+	}
+	finalizeReq := &credz.RotateHostParametersRequest{
+		Request: &credz.RotateHostParametersRequest_Finalize{},
+	}
+
+	// setupFinalizedAB runs two finalized rotations (A -> B), leaving active=B
+	// and backup=A on the simulated host (matching real host_modules/glome.py
+	// where Finalize does not delete the backup file).
+	setupFinalizedAB := func(t *testing.T) (*GNSICredentialzServer, *fakeGlomeDbusService, redismock.ClientMock, string) {
+		t.Helper()
+		mockClient, mock := redismock.NewClientMock()
+		srv := &GNSICredentialzServer{stateDbClient: mockClient}
+
+		dbusSvc := &fakeGlomeDbusService{FakeClient: &ssc.FakeClient{}}
+		origProvider := ssc.NewDbusClientProvider
+		ssc.NewDbusClientProvider = func() (ssc.Service, error) { return dbusSvc, nil }
+		t.Cleanup(func() { ssc.NewDbusClientProvider = origProvider })
+
+		ctx := context.Background()
+
+		// Rotation 1: enable with Key A (version 1) -> Finalize.
+		mock.ExpectHGetAll(stateDbKeyForGlome).SetVal(map[string]string{})
+		mock.Regexp().ExpectHSet(stateDbKeyForGlome, "enabled", "true", "key_version", "1", "last_updated", "^[0-9]+$").SetVal(1)
+		streamA := &fakeRotateHostParametersStream{ctx: ctx, recvReqs: []*credz.RotateHostParametersRequest{finalizeReq}}
+		if err := srv.handleGlome(ctx, streamA, makeReq("key-A", 1, "https://a.example/")); err != nil {
+			t.Fatalf("rotation A failed: %v", err)
+		}
+
+		// Rotation 2: rotate to Key B (version 2) -> Finalize.
+		mock.ExpectHGetAll(stateDbKeyForGlome).SetVal(map[string]string{
+			"enabled":      "true",
+			"key_version":  "1",
+			"last_updated": "100",
+		})
+		mock.Regexp().ExpectHSet(stateDbKeyForGlome, "enabled", "true", "key_version", "2", "last_updated", "^[0-9]+$").SetVal(1)
+		streamB := &fakeRotateHostParametersStream{ctx: ctx, recvReqs: []*credz.RotateHostParametersRequest{finalizeReq}}
+		if err := srv.handleGlome(ctx, streamB, makeReq("key-B", 2, "https://b.example/")); err != nil {
+			t.Fatalf("rotation B failed: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("setup STATE_DB expectations not met: %v", err)
+		}
+
+		return srv, dbusSvc, mock, dbusSvc.activeConfig
+	}
+
+	t.Run("invalid request after finalized rotation does not rollback to stale backup", func(t *testing.T) {
+		srv, dbusSvc, mock, activeB := setupFinalizedAB(t)
+		stream := &fakeRotateHostParametersStream{ctx: context.Background()}
+
+		err := srv.handleGlome(context.Background(), stream, makeReq("key-C", 3, "%%invalid"))
+		if status.Code(err) != codes.Aborted {
+			t.Fatalf("handleGlome() err = %v, want Aborted", err)
+		}
+		if dbusSvc.restoreCalls != 0 {
+			t.Errorf("GLOMERestoreCheckpoint called %d times, want 0", dbusSvc.restoreCalls)
+		}
+		if dbusSvc.activeConfig != activeB {
+			t.Errorf("active host config = %q, want finalized config B %q", dbusSvc.activeConfig, activeB)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("unexpected STATE_DB call: %v", err)
+		}
+	})
+
+	t.Run("dbus push_config error after finalized rotation does not rollback to stale backup", func(t *testing.T) {
+		srv, dbusSvc, mock, activeB := setupFinalizedAB(t)
+		dbusSvc.setErr = fmt.Errorf("Invalid key")
+		stream := &fakeRotateHostParametersStream{ctx: context.Background()}
+
+		err := srv.handleGlome(context.Background(), stream, makeReq("bad-key", 3, "https://c.example/"))
+		if status.Code(err) != codes.Aborted {
+			t.Fatalf("handleGlome() err = %v, want Aborted", err)
+		}
+		if dbusSvc.restoreCalls != 0 {
+			t.Errorf("GLOMERestoreCheckpoint called %d times, want 0", dbusSvc.restoreCalls)
+		}
+		if dbusSvc.activeConfig != activeB {
+			t.Errorf("active host config = %q, want finalized config B %q", dbusSvc.activeConfig, activeB)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("unexpected STATE_DB call: %v", err)
+		}
+	})
+
+	t.Run("STATE_DB read error restores host config without writing stale STATE_DB", func(t *testing.T) {
+		srv, dbusSvc, mock, activeB := setupFinalizedAB(t)
+		mock.ExpectHGetAll(stateDbKeyForGlome).SetErr(fmt.Errorf("redis unavailable"))
+		stream := &fakeRotateHostParametersStream{ctx: context.Background()}
+
+		err := srv.handleGlome(context.Background(), stream, makeReq("key-C", 3, "https://c.example/"))
+		if status.Code(err) != codes.Aborted {
+			t.Fatalf("handleGlome() err = %v, want Aborted", err)
+		}
+		if dbusSvc.restoreCalls != 1 {
+			t.Errorf("GLOMERestoreCheckpoint called %d times, want 1", dbusSvc.restoreCalls)
+		}
+		if dbusSvc.activeConfig != activeB {
+			t.Errorf("active host config = %q, want restored config B %q", dbusSvc.activeConfig, activeB)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("unexpected STATE_DB call: %v", err)
+		}
+	})
+
+	t.Run("STATE_DB write error restores both host config and STATE_DB", func(t *testing.T) {
+		srv, dbusSvc, mock, activeB := setupFinalizedAB(t)
+		mock.ExpectHGetAll(stateDbKeyForGlome).SetVal(map[string]string{
+			"enabled":      "true",
+			"key_version":  "2",
+			"last_updated": "200",
+		})
+		mock.Regexp().ExpectHSet(stateDbKeyForGlome, "enabled", "true", "key_version", "3", "last_updated", "^[0-9]+$").SetErr(fmt.Errorf("write failed"))
+		// Rollback must restore STATE_DB to version 2 (fresh checkpoint), not version 1.
+		mock.ExpectHSet(stateDbKeyForGlome, "enabled", true, "key_version", int32(2), "last_updated", int64(200)).SetVal(1)
+		stream := &fakeRotateHostParametersStream{ctx: context.Background()}
+
+		err := srv.handleGlome(context.Background(), stream, makeReq("key-C", 3, "https://c.example/"))
+		if status.Code(err) != codes.Aborted {
+			t.Fatalf("handleGlome() err = %v, want Aborted", err)
+		}
+		if dbusSvc.restoreCalls != 1 {
+			t.Errorf("GLOMERestoreCheckpoint called %d times, want 1", dbusSvc.restoreCalls)
+		}
+		if dbusSvc.activeConfig != activeB {
+			t.Errorf("active host config = %q, want restored config B %q", dbusSvc.activeConfig, activeB)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("STATE_DB rollback expectations not met: %v", err)
+		}
+	})
+
+	t.Run("missing Finalize restores host config and STATE_DB to previous finalized rotation", func(t *testing.T) {
+		srv, dbusSvc, mock, activeB := setupFinalizedAB(t)
+		mock.ExpectHGetAll(stateDbKeyForGlome).SetVal(map[string]string{
+			"enabled":      "true",
+			"key_version":  "2",
+			"last_updated": "200",
+		})
+		mock.Regexp().ExpectHSet(stateDbKeyForGlome, "enabled", "true", "key_version", "3", "last_updated", "^[0-9]+$").SetVal(1)
+		mock.ExpectHSet(stateDbKeyForGlome, "enabled", true, "key_version", int32(2), "last_updated", int64(200)).SetVal(1)
+		stream := &fakeRotateHostParametersStream{ctx: context.Background(), recvErr: io.EOF}
+
+		err := srv.handleGlome(context.Background(), stream, makeReq("key-C", 3, "https://c.example/"))
+		if status.Code(err) != codes.Aborted {
+			t.Fatalf("handleGlome() err = %v, want Aborted", err)
+		}
+		if dbusSvc.restoreCalls != 1 {
+			t.Errorf("GLOMERestoreCheckpoint called %d times, want 1", dbusSvc.restoreCalls)
+		}
+		if dbusSvc.activeConfig != activeB {
+			t.Errorf("active host config = %q, want restored config B %q", dbusSvc.activeConfig, activeB)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("STATE_DB rollback expectations not met: %v", err)
+		}
+	})
 }
