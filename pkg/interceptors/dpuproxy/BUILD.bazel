@@ -1,4 +1,5 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//tools/bazel:native_test.bzl", "native_go_test")
 load("//tools/bazel:source_files.bzl", "source_files")
 
 go_library(
@@ -27,7 +28,9 @@ go_library(
     ],
 )
 
-go_test(
+# gazelle:map_kind go_test native_go_test //tools/bazel:native_test.bzl
+
+native_go_test(
     name = "dpuproxy_test",
     srcs = [
         "proxy_monkey_test.go",
@@ -37,8 +40,6 @@ go_test(
         "singleton_test.go",
     ],
     embed = [":dpuproxy"],
-    # gomonkey patches calls made from this package; keep them out of line.
-    gc_goopts = ["-l"],
     deps = [
         "//testdata/tls",
         "@com_github_agiledragon_gomonkey_v2//:gomonkey",

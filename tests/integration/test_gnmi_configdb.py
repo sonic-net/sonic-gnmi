@@ -1,14 +1,28 @@
 
 import os
 import json
-import shlex
+import subprocess
 import time
 import threading, queue
-from utils import gnmi_set, gnmi_get, gnmi_dump, run_cmd
+from utils import gnmi_set, gnmi_get, gnmi_dump
 from utils import gnmi_subscribe_poll, gnmi_subscribe_stream_sample, gnmi_subscribe_stream_onchange
 from utils import gnmi_subscribe_once, gnmi_subscribe_once_multiple
 
 import pytest
+
+
+def write_config_db(*args):
+    if os.environ.get("SONIC_TEST_REDIS_MANAGED") == "1":
+        # The Bazel runner provides redis-cli bound to its private socket.
+        command = ["redis-cli", "-e", "-n", "4"]
+    else:
+        command = ["sudo", "-n", "sonic-db-cli", "-s", "--authenticate", "CONFIG_DB"]
+
+    result = subprocess.run([*command, *args], capture_output=True, text=True)
+    assert result.returncode == 0, (
+        f"CONFIG_DB {args[0]} failed (exit {result.returncode}): "
+        f"{result.stdout}{result.stderr}"
+    )
 
 
 test_data_update_normal = [
@@ -509,8 +523,7 @@ class TestGNMIConfigDb:
 
     def test_gnmi_stream_onchange_01(self):
         # Init bgp_asn
-        cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn 65100'
-        run_cmd(cmd)
+        write_config_db("hset", "DEVICE_METADATA|localhost", "bgp_asn", "65100")
 
         result_queue = queue.Queue()
         cnt = 3
@@ -526,12 +539,10 @@ class TestGNMIConfigDb:
 
         # Modify bgp_asn
         time.sleep(0.5)
-        cmd = r'redis-cli -n 4 hdel "DEVICE_METADATA|localhost" bgp_asn '
-        run_cmd(cmd)
+        write_config_db("hdel", "DEVICE_METADATA|localhost", "bgp_asn")
         for i in range(cnt):
             time.sleep(0.5)
-            cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn ' + str(i+1000)
-            run_cmd(cmd)
+            write_config_db("hset", "DEVICE_METADATA|localhost", "bgp_asn", str(i + 1000))
 
         t.join()
         ret, msg = result_queue.get()
@@ -540,8 +551,7 @@ class TestGNMIConfigDb:
 
     def test_gnmi_stream_onchange_02(self):
         # Init bgp_asn
-        cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn 65100'
-        run_cmd(cmd)
+        write_config_db("hset", "DEVICE_METADATA|localhost", "bgp_asn", "65100")
 
         result_queue = queue.Queue()
         cnt = 3
@@ -557,12 +567,10 @@ class TestGNMIConfigDb:
 
         # Modify bgp_asn
         time.sleep(0.5)
-        cmd = r'redis-cli -n 4 hdel "DEVICE_METADATA|localhost" bgp_asn '
-        run_cmd(cmd)
+        write_config_db("hdel", "DEVICE_METADATA|localhost", "bgp_asn")
         for i in range(cnt):
             time.sleep(0.5)
-            cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn ' + str(i+1000)
-            run_cmd(cmd)
+            write_config_db("hset", "DEVICE_METADATA|localhost", "bgp_asn", str(i + 1000))
 
         t.join()
         ret, msg = result_queue.get()
@@ -577,8 +585,7 @@ class TestGNMIConfigDb:
     ])
     def test_gnmi_stream_onchange_03(self, timestamp, redis_key, field, field_value):
         # Init field
-        cmd = 'redis-cli -n 4 hset "{}" {} 65100'.format(redis_key, field)
-        run_cmd(cmd)
+        write_config_db("hset", redis_key, field, "65100")
 
         result_queue = queue.Queue()
         cnt = 3
@@ -599,8 +606,7 @@ class TestGNMIConfigDb:
         # Modify field
         for value in field_values:
             time.sleep(0.5)
-            cmd = 'redis-cli -n 4 hset "{}" {} {}'.format(redis_key, field, shlex.quote(value))
-            run_cmd(cmd)
+            write_config_db("hset", redis_key, field, value)
 
         t.join()
         ret, msg = result_queue.get()
@@ -677,8 +683,7 @@ class TestGNMISubscribeOnce:
         """Subscribe ONCE returns the current value after a SET."""
         # Set a known value
         update_path = '/sonic-db:CONFIG_DB/localhost/DEVICE_METADATA/localhost/bgp_asn'
-        cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn 99999'
-        run_cmd(cmd)
+        write_config_db("hset", "DEVICE_METADATA|localhost", "bgp_asn", "99999")
         time.sleep(0.5)
 
         # Subscribe ONCE should return the updated value
@@ -688,5 +693,4 @@ class TestGNMISubscribeOnce:
         assert "99999" in msg, 'Updated value not reflected in ONCE response: ' + msg
 
         # Restore
-        cmd = r'redis-cli -n 4 hset "DEVICE_METADATA|localhost" bgp_asn 65100'
-        run_cmd(cmd)
+        write_config_db("hset", "DEVICE_METADATA|localhost", "bgp_asn", "65100")

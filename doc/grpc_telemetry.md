@@ -72,7 +72,12 @@ System telemetry in SONiC supports both dial-in mode and dial-out mode. The DB c
 # Get and Set audit records
 
 One outer gRPC completion interceptor emits one version 2 `RPC_COMPLETION`
-record for each allowed RPC. The unified record contains `v`, `type`, `method`, `peer_type`,
+record for each RPC admitted by the logging rate policy, including authorization
+denials. Execution order is completion logger, global Authz policy (when enabled),
+dedicated DPU forward authorization, DPU proxy, then the local handler if not forwarded.
+`ServerChain.GetServerOptions` reserves gRPC's single unary/stream interceptor
+slots for logging; additional interceptors must use the chained options.
+The unified record contains `v`, `type`, `method`, `peer_type`,
 `peer`, `principal`, `auth_type`, `path`, `code`, `duration_ms`, and
 `suppressed`. `principal`, `auth_type`, and `path` use empty defaults.
 
@@ -141,6 +146,20 @@ Usage of ./telemetry:
 root@ASW:~# ./telemetry --port 8080 --server_crt /etc/tls/publickey.cer --server_key /etc/tls/private.key --allow_no_client_auth --logtostderr
 ```
 
+### TLS certificate authentication without a client CA
+
+With a TCP listener and TLS enabled, `--client_auth cert` requires `--ca_crt`.
+If the CA path is empty and neither password nor JWT authentication is explicitly
+selected, startup fails before creating a listener, including with
+`--allow_no_client_auth` or an additional UDS listener. Configure a client CA or
+select an alternative authentication mode. UDS-only startup (`--port` at or below
+zero with `--unix_socket` set) retains its existing behavior, even without `--noTLS`.
+
+Mixed modes such as `cert,password`, `cert,jwt`, and `cert,password,jwt`
+retain their selected password/JWT alternatives when `--ca_crt` is empty;
+only certificate authentication is disabled. No fallback mode is added
+implicitly. Deliberate `--client_auth none` remains unchanged.
+
 ### Application authentication on local listeners
 
 `--noTLS` disables transport encryption, not configured application
@@ -186,8 +205,26 @@ unauthenticated for RPCs that permit it; noTLS does not implicitly select it.
 UDS File.Stat and File.Get continue to rely on socket directory and socket
 permissions instead of application credentials.
 
-This startup change does not add authentication or authorization to directly
-forwarded DPU RPCs; DPU proxy behavior is unchanged.
+### Direct DPU forwarding authorization
+
+Directly forwarded gNOI RPCs authenticate and authorize before DPU resolution,
+connection probes, or backend calls. TCP forwarding requires application
+authentication even with `--client_auth none`. Time and OS.Verify require
+`gnoi_readonly` or `gnoi_readwrite`; OS.Activate, File.Put, and System.SetPackage
+require `gnoi_readwrite`. Missing roles and `gnoi_noaccess` are denied.
+The configured global Authz policy also runs before forwarding.
+
+UDS forwarding retains filesystem-permission authorization. Locally handled
+and non-DPU RPCs retain their existing handler authorization. This does not
+change backend TLS trust or relay client credentials to the DPU.
+
+`interceptors.NewServerChain(gnmi.NewDPUForwardAuthorizer(cfg))` installs forward
+authorization before routing. The dedicated `DPUForwardAuth` interceptor consults
+`dpuproxy.LookupForwardableMethod`, sharing the router's registry and write-access
+classification. Only DPU-targeted `ForwardToDPU` methods are checked; a missing
+callback fails closed. Unknown DPU methods are still rejected by the router.
+The proxy only routes requests: do not install a raw `dpuproxy.NewDPUProxy`
+as a serving chain without the preceding forward authorization stage.
 
 ## GetRequest/GetResponse
 The [gnmi_get](https://github.com/jipanyang/gnxi/tree/master/gnmi_get) tool may be used.

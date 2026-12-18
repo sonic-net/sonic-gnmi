@@ -34,6 +34,7 @@ type ForwardableMethod struct {
 	FullMethod  string
 	Description string
 	Mode        ForwardingMode
+	WriteAccess bool
 }
 
 // defaultForwardableMethods is the registry of methods that can be processed when DPU headers are present.
@@ -48,6 +49,7 @@ var defaultForwardableMethods = []ForwardableMethod{
 		FullMethod:  "/gnoi.file.File/Put",
 		Description: "Upload file to DPU",
 		Mode:        ForwardToDPU,
+		WriteAccess: true,
 	},
 	{
 		FullMethod:  "/gnoi.file.File/TransferToRemote",
@@ -63,6 +65,7 @@ var defaultForwardableMethods = []ForwardableMethod{
 		FullMethod:  "/gnoi.system.System/SetPackage",
 		Description: "Install package on DPU",
 		Mode:        ForwardToDPU,
+		WriteAccess: true,
 	},
 	{
 		FullMethod:  "/gnoi.os.OS/Verify",
@@ -73,6 +76,7 @@ var defaultForwardableMethods = []ForwardableMethod{
 		FullMethod:  "/gnoi.os.OS/Activate",
 		Description: "Activate OS version on DPU",
 		Mode:        ForwardToDPU,
+		WriteAccess: true,
 	},
 	// gRPC reflection methods needed for grpcurl to work with DPU headers
 	{
@@ -128,6 +132,8 @@ type DPUProxy struct {
 
 // NewDPUProxy creates a new DPU proxy interceptor with the given resolver.
 // If resolver is nil, Redis operations will be skipped (for testing).
+// This interceptor only routes requests. Servers must install forward authorization
+// before it; use interceptors.NewServerChain for the production serving chain.
 func NewDPUProxy(resolver *DPUResolver) *DPUProxy {
 	return &DPUProxy{
 		resolver:  resolver,
@@ -152,15 +158,20 @@ func (p *DPUProxy) GetDPUConnection(ctx context.Context, dpuIndex string) (*grpc
 	return p.getConnection(ctx, dpuInfo.Index, dpuInfo.IPAddress, dpuInfo.GNMIPortsToTry)
 }
 
-// getForwardingMode checks if a method is registered and returns its forwarding mode.
-// Returns the ForwardingMode and a boolean indicating if the method was found.
-func (p *DPUProxy) getForwardingMode(method string) (ForwardingMode, bool) {
+// LookupForwardableMethod returns a copy of the shared DPU routing registry entry.
+func LookupForwardableMethod(method string) (ForwardableMethod, bool) {
 	for _, m := range defaultForwardableMethods {
 		if m.FullMethod == method {
-			return m.Mode, true
+			return m, true
 		}
 	}
-	return "", false
+	return ForwardableMethod{}, false
+}
+
+// getForwardingMode checks if a method is registered and returns its forwarding mode.
+func (p *DPUProxy) getForwardingMode(method string) (ForwardingMode, bool) {
+	m, found := LookupForwardableMethod(method)
+	return m.Mode, found
 }
 
 // getConnection retrieves or creates a gRPC connection to the specified DPU.
@@ -497,7 +508,6 @@ func (p *DPUProxy) UnaryInterceptor() grpc.UnaryServerInterceptor {
 				return handler(ctx, req)
 
 			case ForwardToDPU:
-				// Forward to DPU - existing logic
 				glog.Infof("[DPUProxy] ForwardToDPU mode: routing %s to DPU", info.FullMethod)
 
 				// Resolve DPU information from Redis (if resolver is available)
@@ -593,7 +603,6 @@ func (p *DPUProxy) StreamInterceptor() grpc.StreamServerInterceptor {
 				return handler(srv, ss)
 
 			case ForwardToDPU:
-				// Forward to DPU - existing logic
 				glog.Infof("[DPUProxy] ForwardToDPU mode: routing stream %s to DPU", info.FullMethod)
 
 				// Resolve DPU information from Redis (if resolver is available)

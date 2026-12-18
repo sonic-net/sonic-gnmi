@@ -2447,6 +2447,19 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
+func TestNewMixedDbClientApplDB(t *testing.T) {
+	path := &gnmipb.Path{Elem: []*gnmipb.PathElem{{Name: APPL_DB_NAME}, {Name: HOSTNAME}}}
+	target := ""
+	client, err := NewMixedDbClient([]*gnmipb.Path{path}, nil, "", gnmipb.Encoding_JSON_IETF, "", "", &target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if client.(*MixedDbClient).applDB == nil || target != APPL_DB_NAME {
+		t.Fatal("APPL_DB client did not initialize its native connector")
+	}
+}
+
 // TestGetTableDashHA verifies that DASH_HA_ tables use Table (not ProducerStateTable
 // or ZmqProducerStateTable), even when ZMQ client is available.
 // This is required because sonic-dash-ha subscribes to DASH_HA_ tables
