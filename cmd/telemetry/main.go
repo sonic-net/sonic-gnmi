@@ -1,5 +1,45 @@
 package main
 
+/*
+// dlopen and dlsym are in glibc's libc since 2.34, so no -ldl is needed.
+#include <dlfcn.h>
+#include <stdint.h>
+#include <string.h>
+
+// SONiC FIPS (Trixie): the SymCrypt ENGINE makes itself the default OpenSSL cipher implementation,
+// and its AES-GCM methods leak their IV copy on every cipher context (microsoft/SymCrypt-OpenSSL#188,
+// fixed by #187). The Go FIPS backend creates a context per TLS record, so the server grows with
+// traffic. Unregister the engine's ciphers so AES-GCM uses the SymCrypt provider (still FIPS).
+// Returns 1 if unregistered, 0 if no SymCrypt engine, -1 if libcrypto is not loaded, -2 on missing symbols.
+static int sonic_unregister_symcrypt_engine_ciphers(void) {
+    void *h = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_NOLOAD); // only the one the FIPS backend loaded
+    if (h == NULL)
+        return -1;
+    int (*init_crypto)(uint64_t, const void *) = (int (*)(uint64_t, const void *))dlsym(h, "OPENSSL_init_crypto");
+    void *(*get_first)(void) = (void *(*)(void))dlsym(h, "ENGINE_get_first");
+    void *(*get_next)(void *) = (void *(*)(void *))dlsym(h, "ENGINE_get_next");
+    const char *(*get_id)(const void *) = (const char *(*)(const void *))dlsym(h, "ENGINE_get_id");
+    void (*unregister_ciphers)(void *) = (void (*)(void *))dlsym(h, "ENGINE_unregister_ciphers");
+    int rc = -2;
+    if (init_crypto && get_first && get_next && get_id && unregister_ciphers) {
+        // OPENSSL_INIT_LOAD_CONFIG | OPENSSL_INIT_ENGINE_DYNAMIC: let the SONiC FIPS init hook load the
+        // SymCrypt engine now (it runs once), so it cannot register itself again after removal below.
+        init_crypto(0x00000040L | 0x00000400L, NULL);
+        rc = 0;
+        for (void *e = get_first(); e != NULL; e = get_next(e)) { // get_next releases e
+            const char *id = get_id(e);
+            if (id != NULL && strcmp(id, "symcrypt") == 0) {
+                unregister_ciphers(e);
+                rc = 1;
+            }
+        }
+    }
+    dlclose(h);
+    return rc;
+}
+*/
+import "C"
+
 import (
 	"crypto/sha512"
 	"crypto/tls"
@@ -118,6 +158,13 @@ func runTelemetry(args []string) error {
 
 	// enable swss-common debug level
 	swsscommon.LoggerLinkToDbNative("telemetry")
+
+	// FIPS mode: keep TLS record ciphers on the SymCrypt provider, off the leaking SymCrypt engine.
+	if rc := C.sonic_unregister_symcrypt_engine_ciphers(); rc == 1 {
+		log.Infof("FIPS: SymCrypt engine unregistered as default cipher implementation; ciphers use the SymCrypt provider")
+	} else {
+		log.V(2).Infof("FIPS: SymCrypt engine cipher unregister rc=%d", rc)
+	}
 
 	var wg sync.WaitGroup
 	// serverControlSignal channel is a channel that will be used to notify gnmi server to start, stop, restart, depending of syscall or cert updates
