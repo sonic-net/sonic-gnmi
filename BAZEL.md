@@ -41,10 +41,13 @@ the SONiC slave container, sibling checkouts, `go mod tidy` or `pure.mk`:
 python3 tools/bazel/azure_unit.py
 ```
 
-The agent needs Python 3, Git, curl and the Bazel version in `.bazelversion`.
+The agent needs Python 3, Git, curl, a C++17 host compiler and the Bazel version
+in `.bazelversion`.
 The pipeline downloads that Bazel release into its temporary directory and
-verifies its published checksum. Bazel supplies the pinned Go SDK and C/C++
-toolchain; no SONiC development packages are installed on the host.
+verifies its published checksum. Bazel supplies the pinned Go SDK. Unit-test
+tools such as protoc use the host platform/compiler so they run with the
+agent's glibc, rather than requiring Trixie's runtime. No SONiC development
+packages are installed on the host.
 
 The runner discovers the existing Go test targets under `internal/`, `pkg/`
 and `cmd/`, excluding the native telemetry command. For native-wrapper packages,
@@ -54,6 +57,8 @@ the native-provider cases a second time.
 The `azure-unit` configuration preserves race detection and disables Go
 optimization/inlining, as the previous Azure unit job did. It retains the
 existing `pure` provider selection for compatibility, not a purity policy.
+Test actions use Bazel's process-wrapper sandbox so the original POSIX ACL
+fixtures can name host users; compilation retains its normal sandbox.
 Default builds still select the native providers. Native integration,
 address-sanitizer and Debian jobs are unchanged.
 
