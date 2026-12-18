@@ -17,6 +17,19 @@ UNIT_TESTS = (
 )
 
 
+class ReportTreeBuilder(ET.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ValueError("DOCTYPE is not allowed in test reports")
+
+
+def read_xml(path):
+    parser = ET.XMLParser(target=ReportTreeBuilder())
+    with path.open("rb") as stream:
+        while chunk := stream.read(65536):
+            parser.feed(chunk)
+    return parser.close()
+
+
 def read_events(path):
     with path.open() as stream:
         for line in stream:
@@ -48,7 +61,7 @@ def publish_tests(events, reports, targets):
             source = local_file(output)
             shutil.copyfile(source, destination / output["name"])
             if output["name"] == "test.xml":
-                result = ET.parse(source).getroot()
+                result = read_xml(source)
                 if not list(result.iter("testcase")):
                     errors.append("No individual Go test cases for " + label)
                     continue
