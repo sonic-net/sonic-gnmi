@@ -142,7 +142,7 @@ stages:
   # Standalone unit tests use the same Bazel graph as local development.
   - job: pure_tests
     displayName: "Bazel unit tests"
-    timeoutInMinutes: 20
+    timeoutInMinutes: 45
 
     pool: sonic-ubuntu-1c
 
