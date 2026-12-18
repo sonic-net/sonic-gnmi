@@ -4,13 +4,16 @@ load("//tools/bazel:native_test.bzl", "native_go_test")
 
 go_library(
     name = "dbconfig",
-    srcs = [
-        "dbconfig.go",
-        "provider_swss.go",
-    ],
+    srcs = ["dbconfig.go"] + select({
+        "//tools/bazel:standalone_provider": ["provider_pure.go"],
+        "//conditions:default": ["provider_swss.go"],
+    }),
     importpath = "github.com/sonic-net/sonic-gnmi/internal/adaptors/dbconfig",
     visibility = ["//:__subpackages__"],
-    deps = ["@sonic_swss_common//goext:swsscommon"],
+    deps = select({
+        "//tools/bazel:standalone_provider": [],
+        "//conditions:default": ["@sonic_swss_common//goext:swsscommon"],
+    }),
 )
 
 # The SWSS provider test needs the native SONiC runtime.
@@ -26,12 +29,11 @@ native_go_test(
 go_test(
     name = "dbconfig_pure_test",
     srcs = [
-        "dbconfig.go",
         "dbconfig_test.go",
-        "provider_pure.go",
         "provider_pure_test.go",
     ],
     data = glob(["testdata/**"]),
+    embed = [":dbconfig"],
     # Match native Go's non-PIE race binary so the shadow-memory range is free.
     gc_linkopts = ["-extldflags", "-no-pie"],
     gotags = ["pure"],
