@@ -146,6 +146,20 @@ Usage of ./telemetry:
 root@ASW:~# ./telemetry --port 8080 --server_crt /etc/tls/publickey.cer --server_key /etc/tls/private.key --allow_no_client_auth --logtostderr
 ```
 
+### TLS certificate authentication without a client CA
+
+With a TCP listener and TLS enabled, `--client_auth cert` requires `--ca_crt`.
+If the CA path is empty and neither password nor JWT authentication is explicitly
+selected, startup fails before creating a listener, including with
+`--allow_no_client_auth` or an additional UDS listener. Configure a client CA or
+select an alternative authentication mode. UDS-only startup (`--port` at or below
+zero with `--unix_socket` set) retains its existing behavior, even without `--noTLS`.
+
+Mixed modes such as `cert,password`, `cert,jwt`, and `cert,password,jwt`
+retain their selected password/JWT alternatives when `--ca_crt` is empty;
+only certificate authentication is disabled. No fallback mode is added
+implicitly. Deliberate `--client_auth none` remains unchanged.
+
 ### Application authentication on local listeners
 
 `--noTLS` disables transport encryption, not configured application
