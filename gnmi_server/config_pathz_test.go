@@ -20,7 +20,7 @@ import (
 )
 
 type configPathzTestStream struct {
-	grpc.ServerStream
+	grpc.BidiStreamingServer[pb.SubscribeRequest, pb.SubscribeResponse]
 	ctx   context.Context
 	query *pb.SubscribeRequest
 }
