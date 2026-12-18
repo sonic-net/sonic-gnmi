@@ -1227,9 +1227,8 @@ func TestCredentialzDbusMethods(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		dbusApiCaller = func(bus, path, intf string, timeout int, args ...interface{}) (interface{}, error) {
-			assert.Equal(t, "org.SONiC.HostService.glome.push_config_tracked", intf)
+			assert.Equal(t, "org.SONiC.HostService.glome.push_config", intf)
 			assert.Equal(t, expectedCmd, args[0])
-			assert.Len(t, args, 2)
 			// Timeout should be roughly 5 (based on ctx)
 			assert.True(t, timeout <= 5)
 			return nil, nil
@@ -1239,8 +1238,29 @@ func TestCredentialzDbusMethods(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
+	t.Run("GLOMEConfigSetWithSubsecondDeadline", func(t *testing.T) {
+		dbusApiCaller = func(string, string, string, int, ...interface{}) (interface{}, error) {
+			t.Fatal("unexpected D-Bus call")
+			return nil, nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		assert.ErrorIs(t, client.GLOMEConfigSet(ctx, "{}"), context.DeadlineExceeded)
+	})
+
+	t.Run("GLOMEConfigSetError", func(t *testing.T) {
+		pushErr := errors.New("push failed")
+		var calls []string
+		dbusApiCaller = func(_, _, method string, _ int, args ...interface{}) (interface{}, error) {
+			calls = append(calls, method)
+			assert.Equal(t, []interface{}{"{}"}, args)
+			return nil, pushErr
+		}
+		assert.ErrorIs(t, client.GLOMEConfigSet(context.Background(), "{}"), pushErr)
+		assert.Equal(t, []string{"org.SONiC.HostService.glome.push_config"}, calls)
+	})
+
 	t.Run("GLOMERestoreCheckpoint", func(t *testing.T) {
-		client, _ := NewDbusClient()
 		dbusApiCaller = func(bus, path, intf string, timeout int, args ...interface{}) (interface{}, error) {
 
 			assert.Equal(t, "org.SONiC.HostService.glome.restore_checkpoint", intf)
@@ -1250,74 +1270,6 @@ func TestCredentialzDbusMethods(t *testing.T) {
 		}
 		err := client.GLOMERestoreCheckpoint(context.Background())
 		assert.NoError(t, err)
-	})
-}
-
-func TestGlomeCheckpointOwnership(t *testing.T) {
-	original := dbusApiCaller
-	t.Cleanup(func() { dbusApiCaller = original })
-	const prefix = "org.SONiC.HostService.glome."
-	pushErr := errors.New("lost reply")
-	t.Run("no dispatch with less than one second left", func(t *testing.T) {
-		dbusApiCaller = func(string, string, string, int, ...interface{}) (interface{}, error) {
-			t.Fatal("unexpected D-Bus call")
-			return nil, nil
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		client, _ := NewDbusClient()
-		assert.ErrorIs(t, client.GLOMEConfigSet(ctx, "{}"), context.DeadlineExceeded)
-	})
-
-	var previousID string
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{"push failed after dispatch", pushErr},
-		{"stream aborted after push", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var id string
-			var calls []string
-			dbusApiCaller = func(_, _, method string, _ int, args ...interface{}) (interface{}, error) {
-				calls = append(calls, method)
-				switch method {
-				case prefix + "push_config_tracked":
-					id = args[1].(string)
-					assert.NotEmpty(t, id)
-					assert.NotEqual(t, previousID, id)
-					previousID = id
-					return nil, tc.err
-				case prefix + "restore_if_current":
-					assert.Equal(t, []interface{}{id}, args)
-				}
-				return nil, nil
-			}
-			client, _ := NewDbusClient()
-			ctx := context.Background()
-			err := client.GLOMEConfigSet(ctx, "{}")
-			assert.ErrorIs(t, err, tc.err)
-			if tc.err == nil {
-				assert.NoError(t, client.GLOMERestoreCheckpoint(ctx))
-			}
-			assert.Equal(t, []string{prefix + "push_config_tracked", prefix + "restore_if_current"}, calls)
-		})
-	}
-
-	t.Run("legacy host rejects push before checkpoint", func(t *testing.T) {
-		var calls []string
-		dbusApiCaller = func(_, _, method string, _ int, args ...interface{}) (interface{}, error) {
-			calls = append(calls, method)
-			if method == prefix+"push_config_tracked" {
-				return nil, dbus.ErrMsgUnknownMethod
-			}
-			assert.Equal(t, []interface{}{"{}"}, args)
-			return nil, pushErr
-		}
-		client, _ := NewDbusClient()
-		assert.ErrorIs(t, client.GLOMEConfigSet(context.Background(), "{}"), pushErr)
-		assert.Equal(t, []string{prefix + "push_config_tracked", prefix + "push_config"}, calls)
 	})
 }
 

@@ -329,7 +329,7 @@ func (srv *GNSICredentialzServer) handleSshCaPublicKey(ctx context.Context, stre
 	return nil
 }
 
-// handleGlome keeps the client that owns the host checkpoint until Finalize.
+// handleGlome rolls back a successful push if the rotation aborts before Finalize.
 func (srv *GNSICredentialzServer) handleGlome(ctx context.Context, stream credz.Credentialz_RotateHostParametersServer, req *credz.RotateHostParametersRequest) error {
 	lastUpdated := time.Now().UnixNano()
 	dbusClient, err := srv.processGlomeConfig(ctx, req, lastUpdated)
@@ -668,7 +668,8 @@ func (srv *GNSICredentialzServer) processSshCaPublicKey(req *credz.RotateHostPar
 	return resp, nil
 }
 
-// processGlomeConfig returns the checkpoint owner on success. The caller closes it.
+// processGlomeConfig returns the D-Bus client for rollback after a successful push.
+// The caller closes it when the rotation ends.
 func (srv *GNSICredentialzServer) processGlomeConfig(ctx context.Context, req *credz.RotateHostParametersRequest, lastUpdated int64) (ssc.Service, error) {
 	glomeReq := req.GetGlome()
 	if glomeReq == nil {
@@ -696,6 +697,7 @@ func (srv *GNSICredentialzServer) processGlomeConfig(ctx context.Context, req *c
 		return nil, err
 	}
 	if err := dbusClient.GLOMEConfigSet(ctx, string(jsonBytes)); err != nil {
+		// The backup may still belong to an earlier, finalized rotation.
 		dbusClient.Close()
 		return nil, err
 	}
