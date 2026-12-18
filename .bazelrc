@@ -8,4 +8,9 @@ build --compilation_mode=opt
 build --strip=never
 build --@io_bazel_rules_go//go/config:tags=gnmi_translib_write,gnmi_native_write
 test --test_output=errors
+build:azure-unit --@io_bazel_rules_go//go/config:tags=pure
+build:azure-unit --@io_bazel_rules_go//go/config:race=true
+build:azure-unit --@io_bazel_rules_go//go/config:gc_goopts=-N,-l
+build:azure-unit --@io_bazel_rules_go//go/config:gc_linkopts=-extldflags,-no-pie
+test:azure-unit --test_arg=-test.v
 try-import %workspace%/.bazelrc.user

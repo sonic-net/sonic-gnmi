@@ -32,6 +32,44 @@ inventory. The normal build has all nine executables:
 runtime dependencies for an image consumer. It does not create or install a
 DEB. OCI consumers add the owner's TAR and matching debug TAR directly.
 
+## Azure unit tests
+
+Azure runs the standalone Go tests directly on its Linux AMD64 agent, without
+the SONiC slave container, sibling checkouts, `go mod tidy` or `pure.mk`:
+
+```sh
+python3 tools/bazel/azure_unit.py
+```
+
+The agent needs Python 3, Git, curl and the Bazel version in `.bazelversion`.
+The pipeline downloads that Bazel release into its temporary directory and
+verifies its published checksum. Bazel supplies the pinned Go SDK and C/C++
+toolchain; no SONiC development packages are installed on the host.
+
+The runner discovers the existing Go test targets under `internal/`, `pkg/`
+and `cmd/`, excluding the native telemetry command. For native-wrapper packages,
+it runs their underlying Go tests without the SONiC service launcher. Database
+adaptors use their existing standalone-provider test targets instead of running
+the native-provider cases a second time.
+The `azure-unit` configuration preserves race detection and disables Go
+optimization/inlining, as the previous Azure unit job did. It retains the
+existing `pure` provider selection for compatibility, not a purity policy.
+Default builds still select the native providers. Native integration,
+address-sanitizer and Debian jobs are unchanged.
+
+Each package executes once with coverage and verbose Go results. The runner
+uses only that invocation's build events to collect individual JUnit cases
+and logs, and converts its combined LCOV into source-relative Cobertura XML.
+Azure continues publishing `test-results/junit-pure.xml` and
+`test-results/coverage-pure.xml`, including the existing 80% changed-line gate.
+The `pure` filenames and coverage artifact name remain for consumer compatibility.
+Failed tests retain JUnit/logs but do not publish partial or previous coverage.
+Raw XML, logs, build events and successful LCOV are retained with the run.
+
+`bazel test //...` remains the normal full source-test entrypoint. This standalone
+selection does not replace native-provider or service-integration coverage.
+`pure.mk` remains available to other callers until their migration.
+
 ## Source ownership and generators
 
 Component-level BUILD files expose the Go libraries and executable targets.

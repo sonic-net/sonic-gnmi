@@ -64,9 +64,7 @@ jobs:
       - name: Verify original vendor patch parity
         run: python3 tools/bazel/vendor_patches.py --check
       - name: Check upstream pure build-tag boundaries
-        run: |
-          $BAZEL_COMMAND run //tools/bazel:pure_checks -- check-tags
-          $BAZEL_COMMAND test --nocache_test_results //tools/bazel:pure_checks_test
+        run: make -f pure.mk check-tags check-tags-test
       - name: Verify permission failures as a non-root sandbox user
         run: |
           $BAZEL_COMMAND test --nocache_test_results --test_filter='^TestCopyAndRemoveDstError$' \

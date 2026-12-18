@@ -58,7 +58,10 @@ def native_go_test(name, **kwargs):
         name = name + "_binary",
         tags = ["manual"],
         data = fixtures,
-        gotags = ["gnmi_translib_write", "gnmi_native_write"],
+        gotags = select({
+            "//tools/bazel:standalone_provider": ["pure"],
+            "//conditions:default": ["gnmi_translib_write", "gnmi_native_write"],
+        }),
         race = "off" if native.package_name() == "dialout/dialout_client" else "on",
         # Match native go test's default executable mode. Do not let GCC's
         # default PIE layout overlap the race detector's shadow-memory range.

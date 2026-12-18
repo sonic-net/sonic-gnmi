@@ -27,8 +27,6 @@ exports_files([
     "go.sum",
     "debian/control",
     "debian/changelog",
-    "tools/test/pure_checks.py",
-    "tools/test/test_pure_tags.py",
 ])
 
 gazelle(name = "gazelle")

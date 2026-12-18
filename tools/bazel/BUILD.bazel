@@ -6,20 +6,20 @@ load("//tools/bazel:source_files.bzl", "source_files")
 
 package(default_visibility = ["//visibility:public"])
 
-py_binary(
-    name = "pure_checks",
-    srcs = ["//:tools/test/pure_checks.py"],
-    main = "pure_checks.py",
-)
-
 py_test(
-    name = "pure_checks_test",
+    name = "azure_unit_test",
     size = "small",
     srcs = [
-        "//:tools/test/pure_checks.py",
-        "//:tools/test/test_pure_tags.py",
+        "azure_unit.py",
+        "test_azure_unit.py",
     ],
-    main = "test_pure_tags.py",
+    imports = ["."],
+    main = "test_azure_unit.py",
+)
+
+config_setting(
+    name = "standalone_provider",
+    flag_values = {"@io_bazel_rules_go//go/config:tags": "pure"},
 )
 
 py_binary(

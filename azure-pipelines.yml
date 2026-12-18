@@ -139,52 +139,69 @@ stages:
   displayName: "Test"
   dependsOn: [StaticChecks]
   jobs:
-  # Fast pure package testing - no SONiC dependencies needed
+  # Standalone unit tests use the same Bazel graph as local development.
   - job: pure_tests
-    displayName: "Pure package tests"
-    timeoutInMinutes: 15
+    displayName: "Bazel unit tests"
+    timeoutInMinutes: 20
 
     pool: sonic-ubuntu-1c
-
-    container:
-      image: sonicdev-microsoft.azurecr.io:443/sonic-slave-trixie:$(BUILD_BRANCH)
 
     steps:
     - checkout: self
       clean: true
+      path: s/sonic-gnmi
       displayName: 'Checkout code'
-
-    - checkout: sonic-mgmt-common
-      clean: true
-      displayName: 'Checkout sonic-mgmt-common'
 
     - bash: |
         set -euo pipefail
-        export PATH=$PATH:/usr/local/go/bin
-        cd sonic-gnmi
-        go mod tidy
-        make -f pure.mk ci-report
-      displayName: 'Run pure package tests'
+        test "$(uname -m)" = x86_64
+        version=$(cat .bazelversion)
+        directory="$(Agent.TempDirectory)/gnmi-bazel-$(Build.BuildId)"
+        mkdir -p "$directory"
+        cd "$directory"
+        name="bazel-${version}-linux-x86_64"
+        url="https://github.com/bazelbuild/bazel/releases/download/${version}/${name}"
+        curl --fail --location --silent --show-error "$url" -o "$name"
+        curl --fail --location --silent --show-error "$url.sha256" -o "$name.sha256"
+        sha256sum --check "$name.sha256"
+        chmod +x "$name"
+        ln -sf "$name" bazel
+        echo "##vso[task.prependpath]$directory"
+      workingDirectory: $(Pipeline.Workspace)/s/sonic-gnmi
+      displayName: 'Select checksum-verified Bazel from .bazelversion'
+
+    - bash: |
+        set -euo pipefail
+        python3 -m unittest discover -s tools/bazel -p test_azure_unit.py
+        python3 tools/bazel/azure_unit.py
+      workingDirectory: $(Pipeline.Workspace)/s/sonic-gnmi
+      displayName: 'Run Bazel unit tests with race detection and coverage'
 
     - task: PublishTestResults@2
-      displayName: 'Publish pure package test results'
+      displayName: 'Publish Bazel unit test results'
       condition: always()
       inputs:
         testResultsFormat: 'JUnit'
-        testResultsFiles: '$(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/junit-pure.xml'
+        testResultsFiles: '$(Pipeline.Workspace)/s/sonic-gnmi/test-results/junit-pure.xml'
         failTaskOnFailedTests: true
+        failTaskOnMissingResultsFile: true
         publishRunAttachments: true
-        testRunTitle: 'Pure package tests'
+        testRunTitle: 'Bazel unit tests'
 
     - task: PublishCodeCoverageResults@2
-      displayName: 'Publish pure package coverage'
-      condition: always()
+      displayName: 'Publish Bazel unit coverage'
+      condition: succeeded()
       inputs:
-        summaryFileLocation: '$(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/coverage-pure.xml'
+        summaryFileLocation: '$(Pipeline.Workspace)/s/sonic-gnmi/test-results/coverage-pure.xml'
 
-    - publish: $(System.DefaultWorkingDirectory)/sonic-gnmi/test-results/coverage-pure.xml
+    - publish: $(Pipeline.Workspace)/s/sonic-gnmi/test-results/coverage-pure.xml
       artifact: coverage-pure
-      displayName: 'Publish pure coverage artifact'
+      displayName: 'Publish Bazel unit coverage artifact'
+      condition: succeeded()
+
+    - publish: $(Pipeline.Workspace)/s/sonic-gnmi/test-results
+      artifact: bazel-unit-results
+      displayName: 'Retain Bazel unit XML, logs and build events'
       condition: always()
 
   # Memory leak testing with address sanitizer
