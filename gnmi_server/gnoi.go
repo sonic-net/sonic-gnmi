@@ -3,10 +3,13 @@ package gnmi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	jwt "github.com/dgrijalva/jwt-go"
 	log "github.com/golang/glog"
+	"github.com/sonic-net/sonic-gnmi/internal/configmgmt"
 	spb "github.com/sonic-net/sonic-gnmi/proto/gnoi"
 	spb_jwt "github.com/sonic-net/sonic-gnmi/proto/gnoi/jwt"
+	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	transutil "github.com/sonic-net/sonic-gnmi/transl_utils"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -244,4 +247,64 @@ func (srv *Server) ImageDefault(ctx context.Context, req *spb.ImageDefaultReques
 	}
 
 	return resp, nil
+}
+
+// dbusConfigBackend runs config save and reload through the host service
+// `config.save` and `config.reload` D-Bus methods.
+type dbusConfigBackend struct{}
+
+func (dbusConfigBackend) Save(path string) error {
+	sc, err := ssc.NewDbusClient()
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+	return sc.ConfigSave(path)
+}
+
+func (dbusConfigBackend) Reload(configJSON string) error {
+	sc, err := ssc.NewDbusClient()
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+	return sc.ConfigReload(configJSON)
+}
+
+// ConfigSave persists the running configuration to the SONiC startup config
+// file through the host service.
+func (srv *Server) ConfigSave(ctx context.Context, req *spb.ConfigSaveRequest) (*spb.ConfigSaveResponse, error) {
+	_, err := authenticate(srv.config, ctx, "gnoi", true)
+	if err != nil {
+		return nil, err
+	}
+	log.V(1).Info("gNOI: Sonic ConfigSave")
+
+	if err := configmgmt.Save(dbusConfigBackend{}); err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	return &spb.ConfigSaveResponse{Output: &spb.SonicOutput{}}, nil
+}
+
+// ConfigReload reapplies configuration through the host service. Empty
+// config_json reloads from the startup file; otherwise the supplied non-empty
+// JSON object is piped into `config reload -y /dev/stdin`. The reload restarts
+// gnmi, so callers usually see Unavailable rather than this reply. Payload is
+// never logged (may contain credentials); only a boolean marker is.
+func (srv *Server) ConfigReload(ctx context.Context, req *spb.ConfigReloadRequest) (*spb.ConfigReloadResponse, error) {
+	_, err := authenticate(srv.config, ctx, "gnoi", true)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg := req.GetInput().GetConfigJson()
+	log.V(1).Infof("gNOI: Sonic ConfigReload inline=%t", cfg != "")
+
+	if err := configmgmt.Reload(dbusConfigBackend{}, cfg); err != nil {
+		if errors.Is(err, configmgmt.ErrInvalidConfig) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	return &spb.ConfigReloadResponse{Output: &spb.SonicOutput{}}, nil
 }
