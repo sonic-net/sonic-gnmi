@@ -30,6 +30,7 @@ var AllowedTables = map[string]bool{
 	"BGP_PEER_RANGE":     true,
 	"BGP_NEIGHBOR":       true,
 	"PREFIX_LIST":        true,
+	"LOOPBACK_INTERFACE": true,
 }
 
 // AllowedSKUPrefixes lists HwSku prefixes that can use bypass validation
