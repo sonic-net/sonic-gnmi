@@ -1330,10 +1330,96 @@ type mockDBusMessage struct {
 
 // CONSOLE
 
+func TestProcessConsolePasswordRejectsLineBreaks(t *testing.T) {
+	originalProvider := ssc.NewDbusClientProvider
+	t.Cleanup(func() {
+		ssc.NewDbusClientProvider = originalProvider
+	})
+	ssc.NewDbusClientProvider = func() (ssc.Service, error) {
+		t.Fatal("backend provider invoked for an invalid console password")
+		return nil, nil
+	}
+	for _, password := range []string{"synthetic\nsecret", "synthetic\rsecret", "synthetic\x00secret"} {
+		srv := &GNSICredentialzServer{}
+		req := &credz.RotateAccountCredentialsRequest{
+			Request: &credz.RotateAccountCredentialsRequest_Password{
+				Password: &credz.PasswordRequest{Accounts: []*credz.PasswordRequest_Account{{
+					Account: "alice", Version: "version-1", CreatedOn: 123,
+					Password: &credz.PasswordRequest_Password{
+						Value: &credz.PasswordRequest_Password_Plaintext{Plaintext: password},
+					},
+				}}},
+			},
+		}
+		if resp, err := srv.processConsolePassword(req); err == nil || resp != nil {
+			t.Fatal("expected rejection before invoking the backend")
+		} else if strings.Contains(err.Error(), "synthetic") {
+			t.Fatal("error disclosed password content")
+		}
+	}
+}
+
 var consoleTests = []struct {
 	desc string
 	f    func(t *testing.T, ctx context.Context, sc credz.CredentialzClient, ch <-chan []string)
 }{
+	{
+		desc: "password special characters survive JSON serialization",
+		f: func(t *testing.T, ctx context.Context, sc credz.CredentialzClient, ch <-chan []string) {
+			password := " synthetic'\"\\password-\u00e9 "
+			c, err := sc.RotateAccountCredentials(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Send(&credz.RotateAccountCredentialsRequest{
+				Request: &credz.RotateAccountCredentialsRequest_Password{
+					Password: &credz.PasswordRequest{Accounts: []*credz.PasswordRequest_Account{{
+						Account: "alice", Version: "version-1", CreatedOn: 123,
+						Password: &credz.PasswordRequest_Password{
+							Value: &credz.PasswordRequest_Password_Plaintext{Plaintext: password},
+						},
+					}}},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if resp, err := c.Recv(); err != nil || resp.GetResponse() == nil {
+				t.Fatal("expected successful password response")
+			}
+			if msg := dbusListen(ch); !reflect.DeepEqual(msg, []string{expectedConsoleCreateCmd, ""}) {
+				t.Fatal("expected console checkpoint creation")
+			}
+			msg := dbusListen(ch)
+			if len(msg) != 2 || msg[0] != expectedConsoleSetCmd {
+				t.Fatal("expected console password update")
+			}
+			var payload struct {
+				ConsolePasswords []struct {
+					Name     string `json:"name"`
+					Password string `json:"password"`
+				}
+			}
+			if err := json.Unmarshal([]byte(msg[1]), &payload); err != nil {
+				t.Fatal("backend payload is not valid JSON")
+			}
+			if len(payload.ConsolePasswords) != 1 ||
+				payload.ConsolePasswords[0].Name != "alice" ||
+				payload.ConsolePasswords[0].Password != password {
+				t.Fatal("backend payload did not preserve the account and full password")
+			}
+			if err := c.Send(&credz.RotateAccountCredentialsRequest{
+				Request: &credz.RotateAccountCredentialsRequest_Finalize{},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if resp, err := c.Recv(); err != io.EOF || resp.GetResponse() != nil {
+				t.Fatal("expected EOF after finalizing")
+			}
+			if msg := dbusListen(ch); !reflect.DeepEqual(msg, []string{expectedConsoleDeleteCmd, ""}) {
+				t.Fatal("expected console checkpoint deletion")
+			}
+		},
+	},
 	{
 		desc: "two accounts, finalize",
 		f: func(t *testing.T, ctx context.Context, sc credz.CredentialzClient, ch <-chan []string) {
@@ -1375,7 +1461,7 @@ var consoleTests = []struct {
 				t.Fatalf("DBUS Failure wanted: [%v ]; got: %+v", expectedConsoleCreateCmd, dbus)
 			}
 
-			if dbus := dbusListen(ch); !reflect.DeepEqual(dbus, []string{expectedConsoleSetCmd, `{ "ConsolePasswords": [ { "name": "alice", "password" : "password-alice" },{ "name": "bob", "password" : "password-bob" } ] }`}) {
+			if dbus := dbusListen(ch); !reflect.DeepEqual(dbus, []string{expectedConsoleSetCmd, `{"ConsolePasswords":[{"name":"alice","password":"password-alice"},{"name":"bob","password":"password-bob"}]}`}) {
 				t.Fatalf("DBUS Failure wanted gnsi_console.set; got: %v", dbus)
 			}
 			if err = c.Send(&credz.RotateAccountCredentialsRequest{
@@ -1435,7 +1521,7 @@ var consoleTests = []struct {
 			if dbus := dbusListen(ch); !reflect.DeepEqual(dbus, []string{expectedConsoleCreateCmd, ""}) {
 				t.Fatalf("DBUS Failure wanted: [%v ]; got: %+v", expectedConsoleCreateCmd, dbus)
 			}
-			if dbus := dbusListen(ch); !reflect.DeepEqual(dbus, []string{expectedConsoleSetCmd, `{ "ConsolePasswords": [ { "name": "alice", "password" : "password-alice" },{ "name": "bob", "password" : "password-bob" } ] }`}) {
+			if dbus := dbusListen(ch); !reflect.DeepEqual(dbus, []string{expectedConsoleSetCmd, `{"ConsolePasswords":[{"name":"alice","password":"password-alice"},{"name":"bob","password":"password-bob"}]}`}) {
 				t.Fatalf("DBUS Failure wanted gnsi_console.set; got: %v", dbus)
 			}
 			if err = c.CloseSend(); err != nil {

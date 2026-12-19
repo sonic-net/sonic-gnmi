@@ -584,24 +584,28 @@ func (srv *GNSICredentialzServer) processConsolePassword(req *credz.RotateAccoun
 		if pwd.GetPlaintext() == "" {
 			return nil, fmt.Errorf("password must be plaintext; CryptoHash unimplemented")
 		}
+		if strings.ContainsAny(pwd.GetPlaintext(), "\x00\r\n") {
+			return nil, fmt.Errorf("console password cannot contain NUL or line breaks")
+		}
 	}
 
 	// Build a message to be sent to the back-end.
-	var b strings.Builder
-	fmt.Fprintf(&b, `{ "ConsolePasswords": [ `)
-	for i, set := range credReq.GetAccounts() {
-		fmt.Fprintf(&b, `{ "name": "%s", "password" : "%s" }`, set.GetAccount(), set.GetPassword().GetPlaintext())
-		if i < len(credReq.GetAccounts())-1 {
-			fmt.Fprintf(&b, `,`)
-		}
+	accounts := make([]map[string]string, 0, len(credReq.GetAccounts()))
+	for _, set := range credReq.GetAccounts() {
+		accounts = append(accounts, map[string]string{
+			"name": set.GetAccount(), "password": set.GetPassword().GetPlaintext(),
+		})
 	}
-	fmt.Fprintf(&b, ` ] }`)
+	message, err := json.Marshal(map[string][]map[string]string{"ConsolePasswords": accounts})
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode console password request")
+	}
 	sc, err := ssc.NewDbusClientProvider()
 	if err != nil {
 		return nil, err
 	}
 	defer sc.Close()
-	if err := sc.ConsoleSet(b.String()); err != nil {
+	if err := sc.ConsoleSet(string(message)); err != nil {
 		return nil, err
 	}
 	for _, set := range credReq.GetAccounts() {
