@@ -4,7 +4,10 @@ load("//tools/bazel:source_files.bzl", "source_files")
 
 go_library(
     name = "pathz_authorizer",
-    srcs = ["pathz_authorizer.go"],
+    srcs = [
+        "config_policy.go",
+        "pathz_authorizer.go",
+    ],
     importpath = "github.com/sonic-net/sonic-gnmi/pathz_authorizer",
     visibility = ["//visibility:public"],
     deps = [
@@ -17,7 +20,10 @@ go_library(
 
 native_go_test(
     name = "pathz_authorizer_test",
-    srcs = ["pathz_authorizer_test.go"],
+    srcs = [
+        "config_policy_test.go",
+        "pathz_authorizer_test.go",
+    ],
     embed = [":pathz_authorizer"],
     deps = [
         "@com_github_openconfig_gnmi//proto/gnmi",
