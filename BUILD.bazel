@@ -91,6 +91,7 @@ filegroup(
         "//pkg:owner_source_files",
         "//pkg/bypass:owner_source_files",
         "//pkg/exec:owner_source_files",
+        "//pkg/gnmiconfig:owner_source_files",
         "//pkg/gnoi/debug:owner_source_files",
         "//pkg/gnoi/file:owner_source_files",
         "//pkg/gnoi/oras:owner_source_files",

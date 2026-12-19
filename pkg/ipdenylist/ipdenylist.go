@@ -4,23 +4,22 @@ package ipdenylist
 import (
 	"fmt"
 	"net"
-	"strings"
 )
 
-// Policy is immutable after parsing. A nil policy allows all peers.
+// Policy is immutable after construction. A nil policy allows all peers.
 type Policy struct {
 	networks []*net.IPNet
 }
 
-// Parse accepts comma-separated IPv4 and IPv6 CIDRs. Empty input disables the
-// policy; invalid entries, including empty entries in a list, are errors.
-func Parse(value string) (*Policy, error) {
-	if strings.TrimSpace(value) == "" {
+// New accepts IPv4 and IPv6 CIDRs. An empty list disables the policy; every
+// entry must be a valid CIDR.
+func New(cidrs []string) (*Policy, error) {
+	if len(cidrs) == 0 {
 		return nil, nil
 	}
-	policy := &Policy{}
-	for _, entry := range strings.Split(value, ",") {
-		_, network, err := net.ParseCIDR(strings.TrimSpace(entry))
+	policy := &Policy{networks: make([]*net.IPNet, 0, len(cidrs))}
+	for _, entry := range cidrs {
+		_, network, err := net.ParseCIDR(entry)
 		if err != nil {
 			return nil, fmt.Errorf("invalid source CIDR %q: %w", entry, err)
 		}

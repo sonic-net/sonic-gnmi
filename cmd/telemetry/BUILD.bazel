@@ -10,8 +10,8 @@ go_library(
     deps = [
         "//common_utils",
         "//gnmi_server",
+        "//pkg/gnmiconfig",
         "//pkg/interceptors",
-        "//pkg/ipdenylist",
         "//pkg/pathblacklist",
         "//testdata/tls",
         "@com_github_fsnotify_fsnotify//:fsnotify",

@@ -42,18 +42,18 @@ func TestWriteDenylistOverTCP(t *testing.T) {
 	// so it shows whether a gNOI write passed the denylist without side effects.
 	for _, tt := range []struct {
 		name     string
-		cidrs    string
+		cidrs    []string
 		request  *pb.SetRequest
 		want     codes.Code
 		wantGNOI codes.Code
 	}{
-		{name: "listed source", cidrs: "127.0.0.0/8,::1/128", request: nativeSet,
+		{name: "listed source", cidrs: []string{"127.0.0.0/8", "::1/128"}, request: nativeSet,
 			want: codes.PermissionDenied, wantGNOI: codes.PermissionDenied},
-		{name: "unlisted source", cidrs: "192.0.2.0/24", request: &pb.SetRequest{},
+		{name: "unlisted source", cidrs: []string{"192.0.2.0/24"}, request: &pb.SetRequest{},
 			want: codes.OK, wantGNOI: codes.Unimplemented},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			policy, err := ipdenylist.Parse(tt.cidrs)
+			policy, err := ipdenylist.New(tt.cidrs)
 			if err != nil {
 				t.Fatal(err)
 			}

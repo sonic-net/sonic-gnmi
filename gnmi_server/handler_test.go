@@ -22,7 +22,7 @@ import (
 )
 
 func TestSetWriteDenylist(t *testing.T) {
-	policy, err := ipdenylist.Parse("192.0.2.0/24,2001:db8::/32")
+	policy, err := ipdenylist.New([]string{"192.0.2.0/24", "2001:db8::/32"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestSetWriteDenylist(t *testing.T) {
 }
 
 func TestAuthenticateWriteDenylist(t *testing.T) {
-	policy, err := ipdenylist.Parse("192.0.2.0/24")
+	policy, err := ipdenylist.New([]string{"192.0.2.0/24"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestGNMIHandlerRPCs(t *testing.T) {
 			cfg := &Config{EnableTranslibWrite: true, Threshold: 100, UserAuth: AuthTypes{"jwt": auth}}
 			if tt.deny {
 				var err error
-				cfg.WriteDenylist, err = ipdenylist.Parse("192.0.2.0/24")
+				cfg.WriteDenylist, err = ipdenylist.New([]string{"192.0.2.0/24"})
 				if err != nil {
 					t.Fatal(err)
 				}

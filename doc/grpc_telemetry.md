@@ -106,16 +106,33 @@ map and `RPC_COMPLETION_SUMMARY` path as other RPCs, with 60 records/hour and bu
 does not reach the glog sink; its common summary reports method, code, and
 suppressed count.
 
-## Denying gNMI and gNOI writes by source IP
+## Server configuration file
 
-Pass `--write_deny_cidrs` a comma-separated list of IPv4 or IPv6 CIDRs:
+At startup the server reads `/etc/sonic/gnmi.yaml` if it exists. On SONiC the
+`gnmi` container mounts the host `/etc/sonic` directory read-only, so the file
+is written on the host. A missing file leaves every setting at its default:
 
-```sh
-telemetry ... --write_deny_cidrs '192.0.2.0/24,2001:db8::/32'
+```yaml
+version: 1
+write_deny_cidrs:
+  - 192.0.2.0/24
+  - 2001:db8::/32
 ```
 
-The list is read once at startup; restart telemetry to change it. Matching TCP
-peers receive `PermissionDenied` for:
+`version` is required and must be `1`; it changes only for incompatible format
+changes. Unknown top-level keys are logged as warnings and ignored, so a file
+written for a newer release still loads. Malformed YAML, an unsupported
+version, or an invalid value prevents startup.
+
+The file is read once at startup; restart telemetry to apply changes. Use
+`--config_file` to read a different path, for example one generated at startup
+into a writable directory. A missing file at an explicitly passed path prevents
+startup, and `--config_file=` disables the file.
+
+## Denying gNMI and gNOI writes by source IP
+
+List IPv4 or IPv6 CIDRs under `write_deny_cidrs` in the server configuration
+file. Matching TCP peers receive `PermissionDenied` for:
 
 - every gNMI Set request (update, replace, and delete), including native and
   translib writes and authentication bypass paths;
@@ -135,10 +152,9 @@ do not override it. Existing authentication and authorization requirements
 still apply to sources outside the denylist. Unix domain socket requests are
 unaffected.
 
-An omitted, empty, or whitespace-only value disables the denylist. Surrounding
-whitespace on each CIDR is ignored; malformed CIDRs or empty entries within a
-nonempty list prevent startup. Use `/32` for a single IPv4 address or `/128` for
-a single IPv6 address. IPv4-mapped IPv6 peers also match IPv4 CIDRs.
+An omitted or empty list disables the denylist. Each entry must be a CIDR;
+malformed entries prevent startup. Use `/32` for a single IPv4 address or
+`/128` for a single IPv6 address. IPv4-mapped IPv6 peers also match IPv4 CIDRs.
 
 The policy uses the transport peer address, not client-supplied metadata or
 forwarded headers. Behind a proxy or NAT, it sees the proxy or translated source

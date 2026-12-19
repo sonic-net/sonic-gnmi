@@ -1535,32 +1535,53 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
-func TestWriteDenyCIDRsFlag(t *testing.T) {
+func TestConfigFileFlag(t *testing.T) {
 	originalArgs := os.Args
-	t.Cleanup(func() { os.Args = originalArgs })
+	originalDefault := defaultConfigFile
+	t.Cleanup(func() {
+		os.Args = originalArgs
+		defaultConfigFile = originalDefault
+	})
+	const denyConfig = "version: 1\nwrite_deny_cidrs: [192.0.2.0/24, 2001:db8::/32]\nfuture_setting: true\n"
 	baseArgs := []string{"cmd", "-port", "9090", "-noTLS", "-bind_address", "127.0.0.1"}
-	withCIDRs := func(value string) []string {
-		return append(append([]string{}, baseArgs...), "-write_deny_cidrs", value)
+	configFileArg := func(name string) func(string) []string {
+		return func(dir string) []string { return []string{"-config_file", filepath.Join(dir, name)} }
 	}
 	for _, tt := range []struct {
-		name    string
-		args    []string
-		wantErr bool
-		deny    bool
+		name            string
+		defaultContent  string
+		explicitContent string
+		extraArgs       func(dir string) []string
+		wantErr         bool
+		deny            bool
 	}{
-		{name: "flag not passed", args: baseArgs},
-		{name: "whitespace", args: withCIDRs("  ")},
-		{name: "IPv4 and IPv6", args: withCIDRs("192.0.2.0/24,2001:db8::/32"), deny: true},
-		{name: "invalid CIDR", args: withCIDRs("192.0.2.0/33"), wantErr: true},
-		{name: "empty entry", args: withCIDRs("192.0.2.0/24,"), wantErr: true},
+		{name: "default file missing"},
+		{name: "default file", defaultContent: denyConfig, deny: true},
+		{name: "default file invalid", defaultContent: "version: 1\nwrite_deny_cidrs: [192.0.2.0/33]\n", wantErr: true},
+		{name: "explicit file", explicitContent: denyConfig, extraArgs: configFileArg("explicit.yaml"), deny: true},
+		{name: "explicit file missing", extraArgs: configFileArg("missing.yaml"), wantErr: true},
+		{name: "empty path disables default file", defaultContent: denyConfig, extraArgs: func(string) []string { return []string{"-config_file="} }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			os.Args = tt.args
-			fs := flag.NewFlagSet("testWriteDenyCIDRs", flag.ContinueOnError)
+			dir := t.TempDir()
+			defaultConfigFile = filepath.Join(dir, "gnmi.yaml")
+			for path, content := range map[string]string{defaultConfigFile: tt.defaultContent, filepath.Join(dir, "explicit.yaml"): tt.explicitContent} {
+				if content == "" {
+					continue
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			os.Args = append([]string{}, baseArgs...)
+			if tt.extraArgs != nil {
+				os.Args = append(os.Args, tt.extraArgs(dir)...)
+			}
+			fs := flag.NewFlagSet("testConfigFile", flag.ContinueOnError)
 			_, cfg, err := setupFlags(fs)
 			if tt.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "write_deny_cidrs") {
-					t.Fatalf("expected write_deny_cidrs error, got %v", err)
+				if err == nil || !strings.Contains(err.Error(), "config_file") {
+					t.Fatalf("expected config_file error, got %v", err)
 				}
 				return
 			}

@@ -5,16 +5,16 @@ import (
 	"testing"
 )
 
-func TestParse(t *testing.T) {
-	for _, value := range []string{"192.0.2.0", "192.0.2.0/33", "2001:db8::/129", "bad", ",", "192.0.2.0/24,", ",192.0.2.0/24"} {
+func TestNew(t *testing.T) {
+	for _, value := range []string{"192.0.2.0", "192.0.2.0/33", "2001:db8::/129", "bad", ""} {
 		t.Run(value, func(t *testing.T) {
-			if policy, err := Parse(value); err == nil || policy != nil {
-				t.Fatalf("Parse(%q) = %v, %v; want error and no policy", value, policy, err)
+			if policy, err := New([]string{"198.51.100.0/24", value}); err == nil || policy != nil {
+				t.Fatalf("New(%q) = %v, %v; want error and no policy", value, policy, err)
 			}
 		})
 	}
-	for _, value := range []string{"", " \t "} {
-		policy, err := Parse(value)
+	for _, cidrs := range [][]string{nil, {}} {
+		policy, err := New(cidrs)
 		if err != nil || policy.Denies(nil) {
 			t.Fatalf("empty policy should allow missing peer: %v", err)
 		}
@@ -22,7 +22,7 @@ func TestParse(t *testing.T) {
 }
 
 func TestDenies(t *testing.T) {
-	policy, err := Parse(" 192.0.2.0/24 , 2001:db8::/32, 198.51.100.7/32, 2001:db9::1/128 ")
+	policy, err := New([]string{"192.0.2.0/24", "2001:db8::/32", "198.51.100.7/32", "2001:db9::1/128"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestDenies(t *testing.T) {
 		t.Error("policy denied Unix socket peer")
 	}
 	for _, value := range []string{"0.0.0.0/0", "::/0"} {
-		all, err := Parse(value)
+		all, err := New([]string{value})
 		if err != nil {
 			t.Fatal(err)
 		}
