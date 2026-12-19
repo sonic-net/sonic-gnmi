@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	gnmi "github.com/sonic-net/sonic-gnmi/gnmi_server"
+	"github.com/sonic-net/sonic-gnmi/pkg/gnmiconfig"
 	"github.com/sonic-net/sonic-gnmi/pkg/interceptors"
 	"github.com/sonic-net/sonic-gnmi/pkg/pathblacklist"
 	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
@@ -83,7 +85,11 @@ type TelemetryConfig struct {
 	MaxRecvMsgSize           *int
 	MaxSendMsgSize           *int
 	PathsBlacklistFile       *string
+	ConfigFile               *string
 }
+
+// defaultConfigFile is a variable so tests can point it at a temporary file.
+var defaultConfigFile = gnmiconfig.DefaultPath
 
 func main() {
 	err := runTelemetry(os.Args)
@@ -226,6 +232,7 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 		MaxRecvMsgSize:           fs.Int("max_recv_msg_size", 4*1024*1024, "Maximum message size in bytes that the server can receive"),
 		MaxSendMsgSize:           fs.Int("max_send_msg_size", 4*1024*1024, "Maximum message size in bytes that the server can send"),
 		PathsBlacklistFile:       fs.String("paths_blacklist", "", "File with blacklisted gNMI paths, one 'TARGET PATH' entry per line. Requests referencing these paths are rejected. Empty disables the blacklist."),
+		ConfigFile:               fs.String("config_file", defaultConfigFile, "YAML server configuration file. A missing file at the default path is ignored; empty disables the file."),
 	}
 
 	fs.Var(&telemetryCfg.UserAuth, "client_auth", "Client auth mode(s) - none,cert,password")
@@ -289,6 +296,13 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 	gnmi.JwtValidInt = time.Duration(*telemetryCfg.JwtValInt * uint64(time.Second))
 
 	cfg := &gnmi.Config{}
+	fileConfig, err := loadConfigFile(*telemetryCfg.ConfigFile, isFlagPassed(fs, "config_file"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("config_file: %w", err)
+	}
+	if fileConfig != nil {
+		cfg.WriteDenylist = fileConfig.WriteDenylist
+	}
 	cfg.Port = int64(*telemetryCfg.Port)
 	cfg.UnixSocket = *telemetryCfg.UnixSocket
 	cfg.EnableTranslibWrite = bool(*telemetryCfg.GnmiTranslibWrite)
@@ -391,6 +405,28 @@ func configureClientAuth(cfg *TelemetryConfig) error {
 	cfg.UserAuth.Unset("cert")
 	log.Warning("client_auth mode cert requires ca_crt. Disabling cert mode authentication.")
 	return nil
+}
+
+// loadConfigFile returns nil when the file is disabled, or when the default
+// file does not exist. A missing file is an error only if its path was passed
+// explicitly.
+func loadConfigFile(path string, explicit bool) (*gnmiconfig.Config, error) {
+	if path == "" {
+		return nil, nil
+	}
+	config, err := gnmiconfig.Load(path)
+	if errors.Is(err, os.ErrNotExist) && !explicit {
+		log.V(1).Infof("Server configuration file %s not found, using defaults", path)
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range config.UnknownKeys {
+		log.Warningf("Server configuration file %s: ignoring unknown key %q", path, key)
+	}
+	log.Infof("Loaded server configuration file %s", path)
+	return config, nil
 }
 
 func isFlagPassed(fs *flag.FlagSet, name string) bool {

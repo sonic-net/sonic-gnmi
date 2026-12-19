@@ -10,6 +10,7 @@ go_library(
     deps = [
         "//common_utils",
         "//gnmi_server",
+        "//pkg/gnmiconfig",
         "//pkg/interceptors",
         "//pkg/pathblacklist",
         "//testdata/tls",

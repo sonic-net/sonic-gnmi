@@ -2,6 +2,7 @@ package gnmi
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -10,12 +11,133 @@ import (
 
 	"github.com/agiledragon/gomonkey/v2"
 	pb "github.com/openconfig/gnmi/proto/gnmi"
+	"github.com/sonic-net/sonic-gnmi/common_utils"
+	"github.com/sonic-net/sonic-gnmi/pkg/ipdenylist"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
+
+func TestSetWriteDenylist(t *testing.T) {
+	policy, err := ipdenylist.New([]string{"192.0.2.0/24", "2001:db8::/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := &pb.Path{Elem: []*pb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "PORT"}}}
+	requests := map[string]*pb.SetRequest{
+		"update":  {Update: []*pb.Update{{Path: path}}},
+		"replace": {Replace: []*pb.Update{{Path: path}}},
+		"delete":  {Delete: []*pb.Path{path}},
+		"native":  {Prefix: &pb.Path{Origin: "sonic-db"}, Update: []*pb.Update{{Path: path}}},
+		"empty":   {},
+	}
+	for _, tt := range []struct {
+		name string
+		addr net.Addr
+		deny bool
+	}{
+		{"blocked IPv4", &net.TCPAddr{IP: net.ParseIP("192.0.2.1")}, true},
+		{"blocked IPv6", &net.TCPAddr{IP: net.ParseIP("2001:db8::1")}, true},
+		{"mapped IPv4", &net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.1")}, true},
+		{"allowed IPv4", &net.TCPAddr{IP: net.ParseIP("198.51.100.1")}, false},
+		{"allowed IPv6", &net.TCPAddr{IP: net.ParseIP("2001:db9::1")}, false},
+		{"Unix socket", &net.UnixAddr{Name: "gnmi.sock", Net: "unix"}, false},
+		{"missing peer", nil, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for name, request := range requests {
+				t.Run(name, func(t *testing.T) {
+					s, err := NewGNMIHandler(&Config{
+						EnableTranslibWrite: true,
+						EnableNativeWrite:   true,
+						WriteDenylist:       policy,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					called := false
+					s.ReqFromMaster = func(*pb.SetRequest, *uint128) error {
+						called = true
+						return status.Error(codes.FailedPrecondition, "reached arbitration")
+					}
+					ctx := context.Background()
+					if tt.addr != nil {
+						ctx = peer.NewContext(ctx, &peer.Peer{Addr: tt.addr})
+					}
+					response, err := s.Set(ctx, request)
+					want := codes.FailedPrecondition
+					if tt.deny {
+						want = codes.PermissionDenied
+					}
+					if response != nil || status.Code(err) != want || called == tt.deny {
+						t.Fatalf("Set = (%v, %v), arbitration=%t; want code %v, arbitration=%t",
+							response, err, called, want, !tt.deny)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAuthenticateWriteDenylist(t *testing.T) {
+	policy, err := ipdenylist.New([]string{"192.0.2.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Valid credentials and a read-write role must not override the denylist.
+	credentialChecks := 0
+	patch := gomonkey.ApplyFunc(BasicAuthenAndAuthor, func(ctx context.Context) (context.Context, error) {
+		credentialChecks++
+		rc, ctx := common_utils.GetContext(ctx)
+		rc.Auth.User, rc.Auth.Roles = "fixture", []string{"gnoi_readwrite"}
+		return ctx, nil
+	})
+	defer patch.Reset()
+	blocked := &net.TCPAddr{IP: net.ParseIP("192.0.2.1")}
+	for _, auth := range []AuthTypes{{}, {"password": true}} {
+		cfg := &Config{UserAuth: auth, WriteDenylist: policy}
+		for _, tt := range []struct {
+			name  string
+			addr  net.Addr
+			write bool
+			want  codes.Code
+		}{
+			{"blocked write", blocked, true, codes.PermissionDenied},
+			{"blocked read", blocked, false, codes.OK},
+			{"allowed write", &net.TCPAddr{IP: net.ParseIP("198.51.100.1")}, true, codes.OK},
+			{"Unix write", &net.UnixAddr{Name: "gnmi.sock", Net: "unix"}, true, codes.OK},
+			{"missing peer write", nil, true, codes.PermissionDenied},
+		} {
+			t.Run(fmt.Sprintf("%s/auth=%v", tt.name, auth.Any()), func(t *testing.T) {
+				ctx := context.Background()
+				if tt.addr != nil {
+					ctx = peer.NewContext(ctx, &peer.Peer{Addr: tt.addr})
+				}
+				before := credentialChecks
+				_, err := authenticate(cfg, ctx, "gnoi", tt.write)
+				if status.Code(err) != tt.want {
+					t.Fatalf("authenticate = %v, want %v", err, tt.want)
+				}
+				if tt.want == codes.PermissionDenied && credentialChecks != before {
+					t.Fatal("credentials checked before the source denylist")
+				}
+			})
+		}
+	}
+
+	// DPU-forwarded gNOI RPCs share the same write classification.
+	forward := NewDPUForwardAuthorizer(&Config{UserAuth: AuthTypes{"password": true}, WriteDenylist: policy})
+	ctx := peer.NewContext(context.Background(), &peer.Peer{Addr: blocked})
+	if _, err := forward(ctx, true); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("forwarded write = %v, want PermissionDenied", err)
+	}
+	if _, err := forward(ctx, false); err != nil {
+		t.Fatalf("forwarded read = %v, want nil", err)
+	}
+}
 
 func TestNewGNMIHandler(t *testing.T) {
 	// Occupied transport endpoints must not be opened, removed or replaced.
@@ -122,13 +244,26 @@ func handlerClient(t *testing.T, cfg *Config) (*Server, pb.GNMIClient) {
 func TestGNMIHandlerRPCs(t *testing.T) {
 	ns, _ := sdcfg.GetDbDefaultNamespace()
 	prepareDb(t, ns)
-	for _, auth := range []bool{false, true} {
-		name := "allowed"
-		if auth {
-			name = "unauthenticated"
-		}
-		t.Run(name, func(t *testing.T) {
-			s, client := handlerClient(t, &Config{EnableTranslibWrite: true, Threshold: 100, UserAuth: AuthTypes{"jwt": auth}})
+	for _, tt := range []struct {
+		name string
+		auth bool
+		deny bool
+	}{
+		{name: "allowed"},
+		{name: "unauthenticated", auth: true},
+		{name: "writes denied", deny: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			auth := tt.auth
+			cfg := &Config{EnableTranslibWrite: true, Threshold: 100, UserAuth: AuthTypes{"jwt": auth}}
+			if tt.deny {
+				var err error
+				cfg.WriteDenylist, err = ipdenylist.New([]string{"192.0.2.0/24"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, client := handlerClient(t, cfg)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			path := &pb.Path{Elem: []*pb.PathElem{{Name: "COUNTERS"}, {Name: "Ethernet68"}}}
@@ -144,21 +279,25 @@ func TestGNMIHandlerRPCs(t *testing.T) {
 			if !auth && (len(response.GetNotification()) == 0 || len(response.GetNotification()[0].GetUpdate()) == 0) {
 				t.Fatal("Get returned no data")
 			}
-			// An empty Set still traverses ReqFromMaster and the normal success
-			// callback without changing device configuration.
+			// Exercise Set policy and its success callback without changing configuration.
 			saved := make(chan struct{}, 1)
 			s.SaveStartupConfig = func() error { saved <- struct{}{}; return nil }
-			if _, err := client.Set(ctx, &pb.SetRequest{}); status.Code(err) != want {
-				t.Fatalf("Set = %v, want %v", err, want)
+			setWant := want
+			if tt.deny {
+				// bufconn has no IP address and is denied by an enabled policy.
+				setWant = codes.PermissionDenied
 			}
-			if !auth {
+			if _, err := client.Set(ctx, &pb.SetRequest{}); status.Code(err) != setWant {
+				t.Fatalf("Set = %v, want %v", err, setWant)
+			}
+			if !auth && !tt.deny {
 				select {
 				case <-saved:
 				default:
 					t.Fatal("successful Set did not save startup configuration")
 				}
 			} else if len(saved) != 0 {
-				t.Fatal("unauthenticated Set saved startup configuration")
+				t.Fatal("rejected Set saved startup configuration")
 			}
 			subCtx, subCancel := context.WithCancel(ctx)
 			defer subCancel()
