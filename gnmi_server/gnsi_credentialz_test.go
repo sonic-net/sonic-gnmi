@@ -1331,6 +1331,14 @@ type mockDBusMessage struct {
 // CONSOLE
 
 func TestProcessConsolePasswordRejectsLineBreaks(t *testing.T) {
+	originalProvider := ssc.NewDbusClientProvider
+	t.Cleanup(func() {
+		ssc.NewDbusClientProvider = originalProvider
+	})
+	ssc.NewDbusClientProvider = func() (ssc.Service, error) {
+		t.Fatal("backend provider invoked for an invalid console password")
+		return nil, nil
+	}
 	for _, password := range []string{"synthetic\nsecret", "synthetic\rsecret", "synthetic\x00secret"} {
 		srv := &GNSICredentialzServer{}
 		req := &credz.RotateAccountCredentialsRequest{
