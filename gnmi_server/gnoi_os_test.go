@@ -155,8 +155,7 @@ var testOSCases = []struct {
 		desc: "OSInstallFailsForConcurrentOperations",
 		f: func(ctx context.Context, t *testing.T, sc ospb.OSClient, s *Server) {
 			// --- Setup Mocks for Backend Logic (If needed for stream 1) ---
-			patches := applyFullStreamSuccessPatch(t)
-			defer patches.Reset()
+			useFullStreamSuccessInstaller(t, s)
 
 			// --- Execute First Stream (Acquire Lock) ---
 			stream, err := sc.Install(ctx, grpc.EmptyCallOption{})
@@ -280,8 +279,7 @@ var testOSCases = []struct {
 	{
 		desc: "OSInstallFailsIfImageExistsWhenTransferBegins",
 		f: func(ctx context.Context, t *testing.T, sc ospb.OSClient, s *Server) {
-			patches := applyFullStreamSuccessPatch(t)
-			defer patches.Reset()
+			useFullStreamSuccessInstaller(t, s)
 			stream, err := sc.Install(ctx, grpc.EmptyCallOption{})
 			if err != nil {
 				t.Fatal(err.Error())
@@ -351,8 +349,7 @@ var testOSCases = []struct {
 		desc: "OSInstallFailsIfStreamClosesInTheMiddleOfTransfer",
 		f: func(ctx context.Context, t *testing.T, sc ospb.OSClient, s *Server) {
 			t.Log("OSInstallFailsIfStreamClosesInTheMiddleOfTransfer starts")
-			patches := applyFullStreamSuccessPatch(t)
-			defer patches.Reset()
+			useFullStreamSuccessInstaller(t, s)
 			stream, err := sc.Install(ctx, grpc.EmptyCallOption{})
 			if err != nil {
 				t.Fatal(err.Error())
@@ -422,8 +419,7 @@ var testOSCases = []struct {
 	{
 		desc: "OSInstallFailsIfWrongMsgIsSentInTheMiddleOfTransfer",
 		f: func(ctx context.Context, t *testing.T, sc ospb.OSClient, s *Server) {
-			patches := applyFullStreamSuccessPatch(t)
-			defer patches.Reset()
+			useFullStreamSuccessInstaller(t, s)
 			stream, err := sc.Install(ctx, grpc.EmptyCallOption{})
 			if err != nil {
 				t.Fatal(err.Error())
@@ -493,8 +489,7 @@ var testOSCases = []struct {
 	{
 		desc: "OSInstallSucceeds",
 		f: func(ctx context.Context, t *testing.T, sc ospb.OSClient, s *Server) {
-			patches := applyFullStreamSuccessPatch(t)
-			defer patches.Reset()
+			useFullStreamSuccessInstaller(t, s)
 			stream, err := sc.Install(ctx, grpc.EmptyCallOption{})
 			if err != nil {
 				t.Fatal(err.Error())
@@ -558,13 +553,10 @@ var testOSCases = []struct {
 	{
 		desc: "OSInstallFailsIfBackendErrorsOnTransferReady",
 		f: func(ctx context.Context, t *testing.T, sc ospb.OSClient, s *Server) {
-			// Patch the DBusOSBackend.InstallOS method
-			patch := gomonkey.ApplyMethod(reflect.TypeOf(&DBusOSBackend{}), "InstallOS",
-				func(_ *DBusOSBackend, req string) (string, error) {
-					// Return a gRPC status error here to simulate a backend failure.
-					return "", status.Errorf(codes.Unimplemented, "OS Install not supported")
-				})
-			defer patch.Reset()
+			s.host.OSInstaller = &MockOSBackend{InstallOSFunc: func(req string) (string, error) {
+				// Return a gRPC status error here to simulate a backend failure.
+				return "", status.Errorf(codes.Unimplemented, "OS Install not supported")
+			}}
 			// 1. Send TransferRequest to the server.
 			stream, err := sc.Install(ctx, grpc.EmptyCallOption{})
 			if err != nil {
@@ -595,12 +587,9 @@ var testOSCases = []struct {
 	{
 		desc: "OSInstallFailsOnBadTransferReadyJSON",
 		f: func(ctx context.Context, t *testing.T, sc ospb.OSClient, s *Server) {
-			// Patch the DBusOSBackend.InstallOS method to return bad JSON.
-			patch := gomonkey.ApplyMethod(reflect.TypeOf(&DBusOSBackend{}), "InstallOS",
-				func(_ *DBusOSBackend, req string) (string, error) {
-					return "{bad-json", nil
-				})
-			defer patch.Reset()
+			s.host.OSInstaller = &MockOSBackend{InstallOSFunc: func(req string) (string, error) {
+				return "{bad-json", nil
+			}}
 			// 1. Send TransferRequest to the server.
 			stream, err := sc.Install(ctx, grpc.EmptyCallOption{})
 			if err != nil {
@@ -681,33 +670,33 @@ var testOSCases = []struct {
 	},
 }
 
-// Helper function to patch the DBusOSBackend for a full successful stream flow.
-func applyFullStreamSuccessPatch(t *testing.T) *gomonkey.Patches {
-	patches := gomonkey.NewPatches()
-
+// useFullStreamSuccessInstaller makes the server's OS installer succeed for a full stream flow.
+func useFullStreamSuccessInstaller(t *testing.T, s *Server) {
 	// InstallOS is called twice: once for TransferRequest (needs TransferReady)
 	// and once for TransferEnd (needs Validated).
 	callCount := 0
-	patches.ApplyMethod(reflect.TypeOf(&DBusOSBackend{}), "InstallOS",
-		func(_ *DBusOSBackend, req string) (string, error) {
-			callCount++
-			if callCount == 1 { // First call: TransferRequest
-				if !strings.Contains(req, `"transferRequest"`) {
-					t.Fatalf("Expected TransferRequest on first InstallOS call, got: %s", req)
-				}
-				return mockTransferReadySuccess(req)
+	s.host.OSInstaller = &MockOSBackend{InstallOSFunc: func(req string) (string, error) {
+		callCount++
+		if callCount == 1 { // First call: TransferRequest
+			if !strings.Contains(req, `"transferRequest"`) {
+				t.Fatalf("Expected TransferRequest on first InstallOS call, got: %s", req)
 			}
-			if callCount == 2 { // Second call: TransferEnd
-				if !strings.Contains(req, `"transferEnd"`) {
-					t.Fatalf("Expected TransferEnd on second InstallOS call, got: %s", req)
-				}
-				return mockTransferEndSuccess(req)
+			return mockTransferReadySuccess(req)
+		}
+		if callCount == 2 { // Second call: TransferEnd
+			if !strings.Contains(req, `"transferEnd"`) {
+				t.Fatalf("Expected TransferEnd on second InstallOS call, got: %s", req)
 			}
-			return "", fmt.Errorf("InstallOS called unexpected number of times (%d)", callCount)
-		},
-	)
-	return patches
+			return mockTransferEndSuccess(req)
+		}
+		return "", fmt.Errorf("InstallOS called unexpected number of times (%d)", callCount)
+	}}
 }
+
+// fakeImageActivator implements hostsvc.ImageActivator for tests.
+type fakeImageActivator func(image string) error
+
+func (f fakeImageActivator) ActivateImage(image string) error { return f(image) }
 
 // TestOSServer tests implementation of gnoi.OS server.
 func TestOSServer(t *testing.T) {

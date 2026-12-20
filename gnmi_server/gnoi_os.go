@@ -6,7 +6,6 @@ import (
 	log "github.com/golang/glog"
 	ospb "github.com/openconfig/gnoi/os"
 	gnoios "github.com/sonic-net/sonic-gnmi/pkg/gnoi/os"
-	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	json "google.golang.org/protobuf/encoding/protojson"
@@ -22,6 +21,14 @@ var (
 	totalBytesReceived = make(map[string]uint64)
 	handleOSVerify     = gnoios.HandleVerify
 )
+
+// installer returns the explicitly set backend, else the server's host service.
+func (srv *OSServer) installer() OSBackend {
+	if srv.backend != nil {
+		return srv.backend
+	}
+	return srv.host.OSInstaller
+}
 
 func (srv *OSServer) processTransferReq(req *ospb.InstallRequest) *ospb.InstallResponse {
 	log.Infof("processTransferReq: %v", req)
@@ -50,7 +57,7 @@ func (srv *OSServer) processTransferReq(req *ospb.InstallRequest) *ospb.InstallR
 		}
 
 	}
-	respStr, err := srv.backend.InstallOS(string(reqStr))
+	respStr, err := srv.installer().InstallOS(string(reqStr))
 	log.Infof("processTransferReq: Backend response %s", respStr)
 	if err != nil {
 		// Convert the generic error to a gRPC status object
@@ -100,7 +107,7 @@ func (srv *OSServer) processTransferEnd(req *ospb.InstallRequest) *ospb.InstallR
 			},
 		}
 	}
-	respStr, err := srv.backend.InstallOS(string(reqStr))
+	respStr, err := srv.installer().InstallOS(string(reqStr))
 	log.Infof("processTransferEnd: Backend response %s", respStr)
 	if err != nil {
 		log.Errorf("Received error from OSServer.TransferEnd: err: %v, reqStr: %v, respStr: %v", err, reqStr, respStr)
@@ -408,15 +415,8 @@ func (srv *OSServer) Activate(ctx context.Context, req *ospb.ActivateRequest) (*
 	image := req.GetVersion()
 	log.Infof("Requested to activate image %s", image)
 
-	dbus, err := ssc.NewDbusClient()
-	if err != nil {
-		log.Errorf("Failed to create dbus client: %v", err)
-		return nil, err
-	}
-	defer dbus.Close()
-
 	var resp ospb.ActivateResponse
-	err = dbus.ActivateImage(image)
+	err = srv.host.ImageActivator.ActivateImage(image)
 	if err != nil {
 		log.Errorf("Failed to activate image %s: %v", image, err)
 		image_not_exists := os.IsNotExist(err) ||

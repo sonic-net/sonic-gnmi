@@ -9,7 +9,7 @@ import (
 
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	"github.com/sonic-net/sonic-gnmi/pkg/gnoi/system"
-	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
+	"github.com/sonic-net/sonic-gnmi/pkg/hostsvc"
 
 	log "github.com/golang/glog"
 	"github.com/golang/protobuf/proto"
@@ -48,11 +48,8 @@ func ValidateRebootRequest(req *syspb.RebootRequest) error {
 	return nil
 }
 
-func KillOrRestartProcess(restart bool, serviceName string) error {
-	sc, err := ssc.NewDbusClient()
-	if err != nil {
-		return err
-	}
+func killOrRestartProcess(sc hostsvc.ServiceController, restart bool, serviceName string) error {
+	var err error
 	if restart {
 		log.V(2).Infof("Restarting service %s...", serviceName)
 		err = sc.RestartService(serviceName)
@@ -92,7 +89,7 @@ func (srv *Server) KillProcess(ctx context.Context, req *syspb.KillProcessReques
 	}
 	log.V(1).Info("gNOI: KillProcess with optional restart")
 	log.V(1).Info("Request: ", req)
-	err = KillOrRestartProcess(restart, serviceName)
+	err = killOrRestartProcess(srv.host.ServiceController, restart, serviceName)
 	if err != nil {
 		return nil, err
 	}

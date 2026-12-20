@@ -24,6 +24,7 @@ import (
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	"github.com/sonic-net/sonic-gnmi/internal/authentication"
 	"github.com/sonic-net/sonic-gnmi/pkg/bypass"
+	"github.com/sonic-net/sonic-gnmi/pkg/hostsvc"
 	"github.com/sonic-net/sonic-gnmi/pkg/pathblacklist"
 	operationalhandler "github.com/sonic-net/sonic-gnmi/pkg/server/operational-handler"
 	spb "github.com/sonic-net/sonic-gnmi/proto"
@@ -31,7 +32,6 @@ import (
 	spb_jwt_gnoi "github.com/sonic-net/sonic-gnmi/proto/gnoi/jwt"
 	_ "github.com/sonic-net/sonic-gnmi/show_client"
 	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
-	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 
 	log "github.com/golang/glog"
 	"github.com/golang/protobuf/proto"
@@ -89,8 +89,10 @@ type Server struct {
 	udsServer *grpc.Server
 	// udsListener is the listener for Unix domain socket connections.
 	// This is nil if UnixSocket is not configured.
-	udsListener   net.Listener
-	config        *Config
+	udsListener net.Listener
+	config      *Config
+	// host provides the host operations used by gNMI and gNOI handlers.
+	host          hostsvc.Services
 	cMu           sync.Mutex
 	clients       map[ClientKey]*Client
 	certProviders []certprovider.Provider
@@ -264,20 +266,6 @@ type Config struct {
 	// PathsBlacklist rejects Get/Set/Subscribe requests referencing
 	// blacklisted paths. Nil disables enforcement.
 	PathsBlacklist *pathblacklist.Policy
-}
-
-// DBusOSBackend is a concrete implementation of OSBackend
-type DBusOSBackend struct{}
-
-// InstallOS implements the OSBackend interface.
-func (d *DBusOSBackend) InstallOS(req string) (string, error) {
-	log.Infof("DBusOSBackend.InstallOS: %v", req)
-	sc, err := ssc.NewDbusClient()
-	if err != nil {
-		return "", err
-	}
-	defer sc.Close()
-	return sc.InstallOS(req)
 }
 
 var AuthLock sync.Mutex
@@ -579,6 +567,7 @@ func newGNMIHandler(config *Config) *Server {
 	common_utils.InitCounters()
 	return &Server{
 		config:            config,
+		host:              hostsvc.NewDBusServices(),
 		clients:           map[ClientKey]*Client{},
 		SaveStartupConfig: saveOnSetDisabled,
 		ReqFromMaster:     ReqFromMasterDisabledMA,
@@ -628,11 +617,9 @@ func NewServer(config *Config, tlsOpts []grpc.ServerOption, commonOpts []grpc.Se
 
 	// Create service servers (shared between TCP and UDS)
 	fileSrv := newFileServer(config)
-	osBackend := &DBusOSBackend{}
 	osSrv := &OSServer{
-		Server:  srv,
-		backend: osBackend,
-		ImgDir:  srv.config.ImgDir,
+		Server: srv,
+		ImgDir: srv.config.ImgDir,
 	}
 	containerzSrv := &ContainerzServer{server: srv}
 	healthzSrv := &HealthzServer{Server: srv}
@@ -1195,20 +1182,21 @@ func (s *Server) Get(ctx context.Context, req *gnmipb.GetRequest) (*gnmipb.GetRe
 	return &gnmipb.GetResponse{Notification: notifications}, nil
 }
 
-// saveOnSetEnabled saves configuration to a file
-func SaveOnSetEnabled() error {
-	sc, err := ssc.NewDbusClient()
-	if err != nil {
-		log.V(0).Infof("Saving startup config failed to create dbus client: %v", err)
-		return err
-	}
-	if err := sc.ConfigSave("/etc/sonic/config_db.json"); err != nil {
-		log.V(0).Infof("Saving startup config failed: %v", err)
-		return err
-	} else {
+// NewSaveOnSet returns a function that saves the startup configuration through saver.
+func NewSaveOnSet(saver hostsvc.ConfigSaver) func() error {
+	return func() error {
+		if err := saver.ConfigSave("/etc/sonic/config_db.json"); err != nil {
+			log.V(0).Infof("Saving startup config failed: %v", err)
+			return err
+		}
 		log.V(1).Infof("Success! Startup config has been saved!")
+		return nil
 	}
-	return nil
+}
+
+// SaveOnSetEnabled saves configuration to a file
+func SaveOnSetEnabled() error {
+	return NewSaveOnSet(hostsvc.NewDBus())()
 }
 
 // SaveOnSetDisabeld does nothing.

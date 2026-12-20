@@ -12,6 +12,7 @@ import (
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	"github.com/sonic-net/sonic-gnmi/pkg/gnoi/system"
+	"github.com/sonic-net/sonic-gnmi/pkg/hostsvc"
 
 	syspb "github.com/openconfig/gnoi/system"
 	typespb "github.com/openconfig/gnoi/types"
@@ -389,13 +390,10 @@ func TestKillProcessRejectsUnauthenticatedWrite(t *testing.T) {
 }
 
 func TestKillProcessAllowsUnixSocketPeer(t *testing.T) {
-	patches := gomonkey.ApplyFuncReturn(KillOrRestartProcess, nil)
-	defer patches.Reset()
-
 	ctx, cancel := createUDSCtx()
 	defer cancel()
 
-	srv := &Server{config: &Config{}}
+	srv := &Server{config: &Config{}, host: hostsvc.Services{ServiceController: &fakeServiceController{}}}
 	req := &syspb.KillProcessRequest{
 		Name:   "snmp",
 		Signal: syspb.KillProcessRequest_SIGNAL_TERM,
@@ -403,5 +401,47 @@ func TestKillProcessAllowsUnixSocketPeer(t *testing.T) {
 
 	if _, err := srv.KillProcess(ctx, req); err != nil {
 		t.Errorf("KillProcess over the protected Unix socket should succeed: %v", err)
+	}
+}
+
+// fakeServiceController implements hostsvc.ServiceController for tests.
+type fakeServiceController struct {
+	err   error
+	calls []string
+}
+
+func (f *fakeServiceController) StopService(service string) error {
+	f.calls = append(f.calls, "stop:"+service)
+	return f.err
+}
+
+func (f *fakeServiceController) RestartService(service string) error {
+	f.calls = append(f.calls, "restart:"+service)
+	return f.err
+}
+
+func TestKillOrRestartProcess(t *testing.T) {
+	failErr := errors.New("Fail Send")
+	tests := []struct {
+		name    string
+		restart bool
+		err     error
+		want    string
+	}{
+		{"stop", false, nil, "stop:snmp"},
+		{"restart", true, nil, "restart:snmp"},
+		{"stop error", false, failErr, "stop:snmp"},
+		{"restart error", true, failErr, "restart:snmp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeServiceController{err: tt.err}
+			if err := killOrRestartProcess(fake, tt.restart, "snmp"); err != tt.err {
+				t.Errorf("error = %v, want %v", err, tt.err)
+			}
+			if len(fake.calls) != 1 || fake.calls[0] != tt.want {
+				t.Errorf("calls = %v, want [%s]", fake.calls, tt.want)
+			}
+		})
 	}
 }

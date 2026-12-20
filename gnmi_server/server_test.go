@@ -34,7 +34,6 @@ import (
 	spb_jwt "github.com/sonic-net/sonic-gnmi/proto/gnoi/jwt"
 	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
-	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"github.com/sonic-net/sonic-gnmi/swsscommon"
 	"github.com/sonic-net/sonic-gnmi/test_utils"
 	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
@@ -4810,15 +4809,13 @@ func TestGNOI(t *testing.T) {
 	})
 
 	t.Run("OSActivateSuccess", func(t *testing.T) {
-		mockClient := &ssc.DbusClient{}
 		input_image := "next_image"
-		mock := gomonkey.ApplyMethod(reflect.TypeOf(mockClient), "ActivateImage", func(_ *ssc.DbusClient, image string) error {
+		s.host.ImageActivator = fakeImageActivator(func(image string) error {
 			if image != input_image {
 				return fmt.Errorf("invalid image")
 			}
 			return nil
 		})
-		defer mock.Reset()
 
 		// Prepare context and request
 		ctx := context.Background()
@@ -4836,13 +4833,10 @@ func TestGNOI(t *testing.T) {
 	})
 
 	t.Run("OSActivateNonExistentVersion", func(t *testing.T) {
-		mockClient := &ssc.DbusClient{}
 		expectedError := fmt.Errorf("Error: Image does not exist")
-
-		mock := gomonkey.ApplyMethod(reflect.TypeOf(mockClient), "ActivateImage", func(_ *ssc.DbusClient, image string) error {
+		s.host.ImageActivator = fakeImageActivator(func(image string) error {
 			return expectedError
 		})
-		defer mock.Reset()
 
 		// Prepare context and request
 		ctx := context.Background()
@@ -6974,26 +6968,30 @@ func TestMasterArbitration(t *testing.T) {
 	})
 }
 
+// fakeConfigSaver implements hostsvc.ConfigSaver for tests.
+type fakeConfigSaver struct {
+	err   error
+	files []string
+}
+
+func (f *fakeConfigSaver) ConfigSave(fileName string) error {
+	f.files = append(f.files, fileName)
+	return f.err
+}
+
 func TestSaveOnSet(t *testing.T) {
-	// Fail client creation
-	fakeDBC := gomonkey.ApplyFuncReturn(ssc.NewDbusClient, nil, fmt.Errorf("Fail Create"))
-	if err := SaveOnSetEnabled(); err == nil {
-		t.Error("Expected Client Failure")
+	saver := &fakeConfigSaver{}
+	if err := NewSaveOnSet(saver)(); err != nil {
+		t.Errorf("Unexpected save failure: %v", err)
 	}
-	fakeDBC.Reset()
-
-	// Successful Dbus call
-	goodDbus := gomonkey.ApplyFuncReturn(ssc.DbusApi, nil, nil)
-	if err := SaveOnSetEnabled(); err != nil {
-		t.Error("Unexpected DBUS failure")
+	if len(saver.files) != 1 || saver.files[0] != "/etc/sonic/config_db.json" {
+		t.Errorf("ConfigSave files = %v, want [/etc/sonic/config_db.json]", saver.files)
 	}
-	goodDbus.Reset()
 
-	// Fail Dbus call
-	badDbus := gomonkey.ApplyFuncReturn(ssc.DbusApi, nil, fmt.Errorf("Fail Send"))
-	defer badDbus.Reset()
-	if err := SaveOnSetEnabled(); err == nil {
-		t.Error("Expected DBUS failure")
+	failErr := fmt.Errorf("Fail Send")
+	saver = &fakeConfigSaver{err: failErr}
+	if err := NewSaveOnSet(saver)(); err != failErr {
+		t.Errorf("Save error = %v, want %v", err, failErr)
 	}
 }
 
