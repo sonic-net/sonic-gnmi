@@ -1,17 +1,13 @@
-//go:build !pure
-
-package hostsvc
+package host_service
 
 import (
 	"errors"
 	"testing"
-
-	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 )
 
 // recordingClient records calls and returns a configurable error.
 type recordingClient struct {
-	ssc.FakeClient
+	FakeClient
 	calls  []string
 	err    error
 	closed int
@@ -55,13 +51,13 @@ func (r *recordingClient) HealthzCollect(q string) (string, error) {
 	return "collect-resp", r.err
 }
 
-func newTestDBus(c ssc.Service, err error) *DBus {
-	return &DBus{newClient: func() (ssc.Service, error) { return c, err }}
+func newTestHostDBus(c Service, err error) *HostDBus {
+	return &HostDBus{newClient: func() (Service, error) { return c, err }}
 }
 
-func TestDBusDelegatesAndCloses(t *testing.T) {
+func TestHostDBusDelegatesAndCloses(t *testing.T) {
 	rc := &recordingClient{}
-	d := newTestDBus(rc, nil)
+	d := newTestHostDBus(rc, nil)
 
 	if err := d.ConfigSave("/etc/sonic/config_db.json"); err != nil {
 		t.Fatal(err)
@@ -111,9 +107,9 @@ func TestDBusDelegatesAndCloses(t *testing.T) {
 	}
 }
 
-func TestDBusReturnsErrorsUnchanged(t *testing.T) {
+func TestHostDBusReturnsErrorsUnchanged(t *testing.T) {
 	createErr := errors.New("Fail Create")
-	d := newTestDBus(nil, createErr)
+	d := newTestHostDBus(nil, createErr)
 	if err := d.ConfigSave("f"); err != createErr {
 		t.Errorf("ConfigSave create error = %v, want %v", err, createErr)
 	}
@@ -123,7 +119,7 @@ func TestDBusReturnsErrorsUnchanged(t *testing.T) {
 
 	callErr := errors.New("Fail Send")
 	rc := &recordingClient{err: callErr}
-	d = newTestDBus(rc, nil)
+	d = newTestHostDBus(rc, nil)
 	if err := d.StopService("s"); err != callErr {
 		t.Errorf("StopService error = %v, want %v", err, callErr)
 	}
@@ -135,10 +131,10 @@ func TestDBusReturnsErrorsUnchanged(t *testing.T) {
 	}
 }
 
-func TestNewDBusServicesPopulatesAll(t *testing.T) {
-	s := NewDBusServices()
+func TestNewHostServicesPopulatesAll(t *testing.T) {
+	s := NewHostServices()
 	if s.ConfigSaver == nil || s.ServiceController == nil || s.ImageActivator == nil ||
 		s.OSInstaller == nil || s.Resetter == nil || s.Healthz == nil {
-		t.Errorf("NewDBusServices left a field nil: %+v", s)
+		t.Errorf("NewHostServices left a field nil: %+v", s)
 	}
 }

@@ -7,11 +7,13 @@ go_library(
     srcs = [
         "dbus_client.go",
         "dbus_fake_client.go",
+        "hostsvc_adapter.go",
     ],
     importpath = "github.com/sonic-net/sonic-gnmi/sonic_service_client",
     visibility = ["//visibility:public"],
     deps = [
         "//common_utils",
+        "//pkg/hostsvc",
         "@com_github_godbus_dbus_v5//:dbus",
         "@com_github_golang_glog//:glog",
         "@org_golang_google_grpc//codes",
@@ -24,6 +26,7 @@ native_go_test(
     srcs = [
         "dbus_client_test.go",
         "dbus_fake_client_test.go",
+        "hostsvc_adapter_test.go",
     ],
     embed = [":sonic_service_client"],
     deps = [

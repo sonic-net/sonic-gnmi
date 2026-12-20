@@ -32,6 +32,7 @@ import (
 	spb_jwt_gnoi "github.com/sonic-net/sonic-gnmi/proto/gnoi/jwt"
 	_ "github.com/sonic-net/sonic-gnmi/show_client"
 	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
+	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 
 	log "github.com/golang/glog"
 	"github.com/golang/protobuf/proto"
@@ -567,7 +568,7 @@ func newGNMIHandler(config *Config) *Server {
 	common_utils.InitCounters()
 	return &Server{
 		config:            config,
-		host:              hostsvc.NewDBusServices(),
+		host:              ssc.NewHostServices(),
 		clients:           map[ClientKey]*Client{},
 		SaveStartupConfig: saveOnSetDisabled,
 		ReqFromMaster:     ReqFromMasterDisabledMA,
@@ -1196,7 +1197,7 @@ func NewSaveOnSet(saver hostsvc.ConfigSaver) func() error {
 
 // SaveOnSetEnabled saves configuration to a file
 func SaveOnSetEnabled() error {
-	return NewSaveOnSet(hostsvc.NewDBus())()
+	return NewSaveOnSet(ssc.NewHostDBus())()
 }
 
 // SaveOnSetDisabeld does nothing.
