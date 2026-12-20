@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	log "github.com/golang/glog"
+	"github.com/sonic-net/sonic-gnmi/internal/showcalc"
 	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -14,18 +15,9 @@ const (
 	chassisModuleTable   = "CHASSIS_MODULE_TABLE"
 	chassisModule        = "CHASSIS_MODULE"
 	chassisMidplaneTable = "CHASSIS_MIDPLANE_TABLE"
-	defaultAdminStatus   = "up"
-	defaultSlot          = "N/A"
 )
 
-type ChassisModuleStatus struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Slot        string `json:"physical_slot"`
-	OperStatus  string `json:"oper_status"`
-	AdminStatus string `json:"admin_status"`
-	Serial      string `json:"serial"`
-}
+type ChassisModuleStatus = showcalc.ChassisModuleStatus
 
 type ChassisModuleMidplaneStatus struct {
 	Name         string `json:"name"`
@@ -87,41 +79,6 @@ func getChassisModuleData(queries dbQueries) (map[string]interface{}, map[string
 	}
 
 	return stateData, configData, nil
-}
-
-// Create ChassisModuleStatus from flat data structure
-func createModuleStatusFromFlatData(moduleName string, stateData, configData map[string]interface{}) ChassisModuleStatus {
-	module := ChassisModuleStatus{
-		Name:        moduleName,
-		AdminStatus: defaultAdminStatus,
-		Slot:        defaultSlot,
-	}
-
-	// Process state data
-	stateFieldMap := map[string]*string{
-		"desc":        &module.Description,
-		"slot":        &module.Slot,
-		"oper_status": &module.OperStatus,
-		"serial":      &module.Serial,
-	}
-	for key, value := range stateData {
-		if strValue, ok := value.(string); ok {
-			if fieldPtr, exists := stateFieldMap[key]; exists {
-				*fieldPtr = strValue
-			}
-		}
-	}
-
-	// Process config data
-	for key, value := range configData {
-		if strValue, ok := value.(string); ok {
-			if key == "admin_status" {
-				module.AdminStatus = strValue
-			}
-		}
-	}
-
-	return module
 }
 
 func getChassisModuleStatus(options sdc.OptionMap) ([]byte, error) {
@@ -212,7 +169,7 @@ func getChassisModuleStatusByModule(moduleName string) ([]byte, error) {
 	log.V(2).Infof("getChassisModuleStatusByModule: processing config data with keys: %v", getMapKeys(configData))
 
 	// Create module status from flat data structure
-	module := createModuleStatusFromFlatData(moduleName, stateData, configData)
+	module := showcalc.CreateModuleStatusFromFlatData(moduleName, stateData, configData)
 	log.V(2).Infof("getChassisModuleStatusByModule: created module %s: %+v", moduleName, module)
 
 	// Create result

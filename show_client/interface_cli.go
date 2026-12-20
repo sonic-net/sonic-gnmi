@@ -3,11 +3,11 @@ package show_client
 import (
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
 	log "github.com/golang/glog"
+	"github.com/sonic-net/sonic-gnmi/internal/showcalc"
 	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 )
 
@@ -15,78 +15,7 @@ import (
 // Replaced in tests to inject test data instead of waiting.
 var SleepFunc = time.Sleep
 
-type InterfaceCountersResponse struct {
-	State  string
-	RxOk   string
-	RxBps  string
-	RxUtil string
-	RxErr  string
-	RxDrp  string
-	RxOvr  string
-	TxOk   string
-	TxBps  string
-	TxUtil string
-	TxErr  string
-	TxDrp  string
-	TxOvr  string
-}
-
-func calculateByteRate(rate string) string {
-	if rate == defaultMissingCounterValue {
-		return defaultMissingCounterValue
-	}
-	rateFloatValue, err := strconv.ParseFloat(rate, 64)
-	if err != nil {
-		return defaultMissingCounterValue
-	}
-	var formatted string
-	switch {
-	case rateFloatValue > 10*1e6:
-		formatted = fmt.Sprintf("%.2f MB", rateFloatValue/1e6)
-	case rateFloatValue > 10*1e3:
-		formatted = fmt.Sprintf("%.2f KB", rateFloatValue/1e3)
-	default:
-		formatted = fmt.Sprintf("%.2f B", rateFloatValue)
-	}
-
-	return formatted + "/s"
-}
-
-func calculateUtil(rate string, portSpeed string) string {
-	if rate == defaultMissingCounterValue || portSpeed == defaultMissingCounterValue {
-		return defaultMissingCounterValue
-	}
-	byteRate, err := strconv.ParseFloat(rate, 64)
-	if err != nil {
-		return defaultMissingCounterValue
-	}
-	portRate, err := strconv.ParseFloat(portSpeed, 64)
-	if err != nil {
-		return defaultMissingCounterValue
-	}
-	util := byteRate / (portRate * 1e6 / 8.0) * 100.0
-	return fmt.Sprintf("%.2f%%", util)
-}
-
-func computeState(iface string, portTable map[string]interface{}) string {
-	entry, ok := portTable[iface].(map[string]interface{})
-	if !ok {
-		return "X"
-	}
-	adminStatus := fmt.Sprint(entry["admin_status"])
-	operStatus := fmt.Sprint(entry["oper_status"])
-
-	switch {
-	case adminStatus == "down":
-		return "X"
-	case adminStatus == "up" && operStatus == "up":
-		return "U"
-	case adminStatus == "up" && operStatus == "down":
-		return "D"
-	default:
-		return "X"
-	}
-}
+type InterfaceCountersResponse = showcalc.InterfaceCountersResponse
 
 func getInterfaceCounters(options sdc.OptionMap) ([]byte, error) {
 	var ifaces []string
@@ -125,7 +54,7 @@ func getInterfaceCounters(options sdc.OptionMap) ([]byte, error) {
 	}
 
 	// Compare diff between snapshot
-	diffSnapshot := calculateDiffSnapshot(oldSnapshot, newSnapshot)
+	diffSnapshot := showcalc.CalculateDiffSnapshot(oldSnapshot, newSnapshot)
 
 	return json.Marshal(diffSnapshot)
 }
@@ -183,63 +112,28 @@ func getInterfaceCountersSnapshot(ifaces []string) (map[string]InterfaceCounters
 	response := make(map[string]InterfaceCountersResponse, len(ifaces))
 
 	for _, iface := range validatedIfaces {
-		state := computeState(iface, portTable)
-		portSpeed := GetFieldValueString(portTable, iface, defaultMissingCounterValue, "speed")
-		rxBps := GetFieldValueString(portRates, iface, defaultMissingCounterValue, "RX_BPS")
-		txBps := GetFieldValueString(portRates, iface, defaultMissingCounterValue, "TX_BPS")
+		state := showcalc.ComputeState(iface, portTable)
+		portSpeed := showcalc.GetFieldValueString(portTable, iface, defaultMissingCounterValue, "speed")
+		rxBps := showcalc.GetFieldValueString(portRates, iface, defaultMissingCounterValue, "RX_BPS")
+		txBps := showcalc.GetFieldValueString(portRates, iface, defaultMissingCounterValue, "TX_BPS")
 
 		response[iface] = InterfaceCountersResponse{
 			State:  state,
-			RxOk:   GetSumFields(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_IN_UCAST_PKTS", "SAI_PORT_STAT_IF_IN_NON_UCAST_PKTS"),
-			RxBps:  calculateByteRate(rxBps),
-			RxUtil: calculateUtil(rxBps, portSpeed),
-			RxErr:  GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_IN_ERRORS"),
-			RxDrp:  GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_IN_DISCARDS"),
-			RxOvr:  GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_ETHER_RX_OVERSIZE_PKTS"),
-			TxOk:   GetSumFields(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_OUT_UCAST_PKTS", "SAI_PORT_STAT_IF_OUT_NON_UCAST_PKTS"),
-			TxBps:  calculateByteRate(txBps),
-			TxUtil: calculateUtil(txBps, portSpeed),
-			TxErr:  GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_OUT_ERRORS"),
-			TxDrp:  GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_OUT_DISCARDS"),
-			TxOvr:  GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_ETHER_TX_OVERSIZE_PKTS"),
+			RxOk:   showcalc.GetSumFields(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_IN_UCAST_PKTS", "SAI_PORT_STAT_IF_IN_NON_UCAST_PKTS"),
+			RxBps:  showcalc.CalculateByteRate(rxBps),
+			RxUtil: showcalc.CalculateUtil(rxBps, portSpeed),
+			RxErr:  showcalc.GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_IN_ERRORS"),
+			RxDrp:  showcalc.GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_IN_DISCARDS"),
+			RxOvr:  showcalc.GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_ETHER_RX_OVERSIZE_PKTS"),
+			TxOk:   showcalc.GetSumFields(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_OUT_UCAST_PKTS", "SAI_PORT_STAT_IF_OUT_NON_UCAST_PKTS"),
+			TxBps:  showcalc.CalculateByteRate(txBps),
+			TxUtil: showcalc.CalculateUtil(txBps, portSpeed),
+			TxErr:  showcalc.GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_OUT_ERRORS"),
+			TxDrp:  showcalc.GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_IF_OUT_DISCARDS"),
+			TxOvr:  showcalc.GetFieldValueString(portCounters, iface, defaultMissingCounterValue, "SAI_PORT_STAT_ETHER_TX_OVERSIZE_PKTS"),
 		}
 	}
 	return response, nil
-}
-
-func calculateDiffSnapshot(oldSnapshot map[string]InterfaceCountersResponse, newSnapshot map[string]InterfaceCountersResponse) map[string]InterfaceCountersResponse {
-	diffResponse := make(map[string]InterfaceCountersResponse, len(newSnapshot))
-
-	for iface, newResp := range newSnapshot {
-		oldResp, found := oldSnapshot[iface]
-		if !found {
-			oldResp = InterfaceCountersResponse{
-				RxOk:  "0",
-				RxErr: "0",
-				RxDrp: "0",
-				TxOk:  "0",
-				TxErr: "0",
-				TxDrp: "0",
-				TxOvr: "0",
-			}
-		}
-		diffResponse[iface] = InterfaceCountersResponse{
-			State:  newResp.State,
-			RxOk:   calculateDiffCounters(oldResp.RxOk, newResp.RxOk, defaultMissingCounterValue),
-			RxBps:  newResp.RxBps,
-			RxUtil: newResp.RxUtil,
-			RxErr:  calculateDiffCounters(oldResp.RxErr, newResp.RxErr, defaultMissingCounterValue),
-			RxDrp:  calculateDiffCounters(oldResp.RxDrp, newResp.RxDrp, defaultMissingCounterValue),
-			RxOvr:  calculateDiffCounters(oldResp.RxOvr, newResp.RxOvr, defaultMissingCounterValue),
-			TxOk:   calculateDiffCounters(oldResp.TxOk, newResp.TxOk, defaultMissingCounterValue),
-			TxBps:  newResp.TxBps,
-			TxUtil: newResp.TxUtil,
-			TxErr:  calculateDiffCounters(oldResp.TxErr, newResp.TxErr, defaultMissingCounterValue),
-			TxDrp:  calculateDiffCounters(oldResp.TxDrp, newResp.TxDrp, defaultMissingCounterValue),
-			TxOvr:  calculateDiffCounters(oldResp.TxOvr, newResp.TxOvr, defaultMissingCounterValue),
-		}
-	}
-	return diffResponse
 }
 
 var allPortErrors = [][]string{
@@ -333,7 +227,7 @@ func getInterfaceFecStatus(options sdc.OptionMap) ([]byte, error) {
 		log.Errorf("Failed to get front panel ports: %v", err)
 		return nil, err
 	}
-	ports = natsortInterfaces(ports)
+	ports = showcalc.NatsortInterfaces(ports)
 
 	portFecStatus := make([]map[string]string, 0, len(ports)+1)
 	for i := range ports {
