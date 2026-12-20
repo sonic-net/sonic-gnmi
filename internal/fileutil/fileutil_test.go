@@ -132,8 +132,8 @@ func TestCopyFile_Errors(t *testing.T) {
 
 	t.Run("OpenError", func(t *testing.T) {
 		dirPath := t.TempDir()
-		err := CopyFile("/dev/full", dstPath)
-		err = CopyFile(dirPath, dstPath)
+		_ = CopyFile("/dev/full", dstPath)
+		err := CopyFile(dirPath, dstPath)
 		if err == nil {
 			t.Error("Expected error for non-regular file")
 		}
