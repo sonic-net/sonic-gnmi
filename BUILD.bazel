@@ -97,6 +97,7 @@ filegroup(
         "//pkg/gnoi/os:owner_source_files",
         "//pkg/gnoi/system:owner_source_files",
         "//pkg/hostfs:owner_source_files",
+        "//pkg/hostsvc:owner_source_files",
         "//pkg/interceptors:owner_source_files",
         "//pkg/interceptors/dpuproxy:owner_source_files",
         "//pkg/pathblacklist:owner_source_files",
