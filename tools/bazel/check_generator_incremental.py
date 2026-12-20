@@ -43,7 +43,7 @@ TARGETS = (
     "//gnoi_yang:gnoi_openconfig_client",
     "//gnoi_yang:gnoi_sonic_client",
     "//cmd/telemetry",
-    "//gnoi_client",
+    "//cmd/gnoi_client",
     "@sonic_swss_common//dist:libswsscommon_pkg",
     "//gnoi_yang:generated_proto_source",
     "//proto:generated_proto_source",
