@@ -1,6 +1,10 @@
+load("//tools/bazel:source_files.bzl", "source_files")
+
 # Keep the published binary label available after the command move.
 alias(
     name = "gnmi_dump",
     actual = "//cmd/gnmi_dump",
     visibility = ["//visibility:public"],
 )
+
+source_files()

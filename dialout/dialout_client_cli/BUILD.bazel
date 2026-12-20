@@ -1,6 +1,10 @@
+load("//tools/bazel:source_files.bzl", "source_files")
+
 # Keep the published binary label available after the command move.
 alias(
     name = "dialout_client_cli",
     actual = "//cmd/dialout_client_cli",
     visibility = ["//visibility:public"],
 )
+
+source_files()
