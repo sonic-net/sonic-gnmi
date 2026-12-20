@@ -1,4 +1,4 @@
-package gnmi
+package fileutil
 
 import (
 	"os"
@@ -8,7 +8,7 @@ import (
 	"github.com/google/go-cmp/cmp" // Corrected import path for external builds
 )
 
-// --- Test copyFile ---
+// --- Test CopyFile ---
 func TestCopyFile(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -88,33 +88,33 @@ func TestCopyFile(t *testing.T) {
 				}
 			}
 
-			err := copyFile(srcPath, dstPath)
+			err := CopyFile(srcPath, dstPath)
 
 			if tt.wantErr {
 				if err == nil {
-					t.Errorf("copyFile(%q, %q) got nil error, want error", tt.srcFile, tt.dstFile)
+					t.Errorf("CopyFile(%q, %q) got nil error, want error", tt.srcFile, tt.dstFile)
 				}
 				// Verify destination file was not created. os.Stat should return an error.
 				if _, statErr := os.Stat(dstPath); statErr == nil {
-					t.Errorf("copyFile(%q, %q) destination file exists, but should not on error", tt.srcFile, tt.dstFile)
+					t.Errorf("CopyFile(%q, %q) destination file exists, but should not on error", tt.srcFile, tt.dstFile)
 				}
 			} else {
 				if err != nil {
-					t.Errorf("copyFile(%q, %q) got error %v, want nil", tt.srcFile, tt.dstFile, err)
+					t.Errorf("CopyFile(%q, %q) got error %v, want nil", tt.srcFile, tt.dstFile, err)
 				}
 				gotContent, err := os.ReadFile(dstPath)
 				if err != nil {
 					t.Fatalf("Failed to read destination file: %v", err)
 				}
 				if diff := cmp.Diff(tt.wantDstContent, string(gotContent)); diff != "" {
-					t.Errorf("copyFile(%q, %q) content mismatch (-want +got):\n%s", tt.srcFile, tt.dstFile, diff)
+					t.Errorf("CopyFile(%q, %q) content mismatch (-want +got):\n%s", tt.srcFile, tt.dstFile, diff)
 				}
 				stat, err := os.Stat(dstPath)
 				if err != nil {
 					t.Fatalf("Failed to stat destination file: %v", err)
 				}
 				if got, want := stat.Mode().Perm(), os.FileMode(0600); got != want {
-					t.Errorf("copyFile(%q, %q) got permissions %v, want %v", tt.srcFile, tt.dstFile, got, want)
+					t.Errorf("CopyFile(%q, %q) got permissions %v, want %v", tt.srcFile, tt.dstFile, got, want)
 				}
 			}
 		})
@@ -132,8 +132,8 @@ func TestCopyFile_Errors(t *testing.T) {
 
 	t.Run("OpenError", func(t *testing.T) {
 		dirPath := t.TempDir()
-		err := copyFile("/dev/full", dstPath)
-		err = copyFile(dirPath, dstPath)
+		err := CopyFile("/dev/full", dstPath)
+		err = CopyFile(dirPath, dstPath)
 		if err == nil {
 			t.Error("Expected error for non-regular file")
 		}
@@ -144,7 +144,7 @@ func TestCopyFile_Errors(t *testing.T) {
 		// or where the user lacks write permissions.
 		invalidDst := "/proc/invalid-path/dest"
 
-		err := copyFile(srcPath, invalidDst)
+		err := CopyFile(srcPath, invalidDst)
 		if err == nil {
 			t.Error("expected error during os.Rename, got nil")
 		}
@@ -156,7 +156,7 @@ func TestCopyFile_Errors(t *testing.T) {
 		// To make Rename fail: use a destination that is an existing directory
 		invalidDst := t.TempDir()
 
-		err := copyFile(srcPath, invalidDst)
+		err := CopyFile(srcPath, invalidDst)
 		if err == nil {
 			t.Error("expected error during os.Rename to a directory")
 		}
@@ -168,14 +168,14 @@ func TestCopyFile_Errors(t *testing.T) {
 		// Use a destination path where CreateTemp succeeds but writing fails
 		// Often achieved by pointing to a directory with a strict quota or
 		// a filesystem that goes Read-Only.
-		err := copyFile(srcPath, "/dev/null/invalid")
+		err := CopyFile(srcPath, "/dev/null/invalid")
 		if err == nil {
 			t.Errorf("Expected failure")
 		}
 	})
 }
 
-// --- Test fileCheck ---
+// --- Test CheckFile ---
 func TestFileCheck(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -238,15 +238,15 @@ func TestFileCheck(t *testing.T) {
 				}
 			}
 
-			err := fileCheck(fullPath)
+			err := CheckFile(fullPath)
 
 			if tt.wantErr {
 				if err == nil {
-					t.Errorf("fileCheck(%q) got nil error, want error", tt.filePath)
+					t.Errorf("CheckFile(%q) got nil error, want error", tt.filePath)
 				}
 			} else {
 				if err != nil {
-					t.Errorf("fileCheck(%q) got error %v, want nil", tt.filePath, err)
+					t.Errorf("CheckFile(%q) got error %v, want nil", tt.filePath, err)
 				}
 			}
 		})

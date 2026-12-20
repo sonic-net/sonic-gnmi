@@ -1,4 +1,4 @@
-package gnmi
+package fileutil
 
 import (
 	"fmt"
@@ -9,7 +9,8 @@ import (
 	log "github.com/golang/glog"
 )
 
-func copyFile(srcPath, dstPath string) error {
+// CopyFile copies a regular file atomically via a temp file and sets mode 0600.
+func CopyFile(srcPath, dstPath string) error {
 	srcStat, err := os.Stat(srcPath)
 	if err != nil {
 		return err
@@ -48,7 +49,8 @@ func copyFile(srcPath, dstPath string) error {
 	return os.Chmod(dstPath, 0600)
 }
 
-func fileCheck(f string) error {
+// CheckFile returns an error unless f is a regular file (symlinks are rejected).
+func CheckFile(f string) error {
 	srcStat, err := os.Lstat(f) // Use os.Lstat to check the file itself, not its target if it's a symlink.
 	if err != nil {
 		return err

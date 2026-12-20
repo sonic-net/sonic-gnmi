@@ -1,0 +1,20 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//tools/bazel:native_test.bzl", "native_go_test")
+load("//tools/bazel:source_files.bzl", "source_files")
+
+go_library(
+    name = "fileutil",
+    srcs = ["fileutil.go"],
+    importpath = "github.com/sonic-net/sonic-gnmi/internal/fileutil",
+    visibility = ["//:__subpackages__"],
+    deps = ["@com_github_golang_glog//:glog"],
+)
+
+native_go_test(
+    name = "fileutil_test",
+    srcs = ["fileutil_test.go"],
+    embed = [":fileutil"],
+    deps = ["@com_github_google_go_cmp//cmp"],
+)
+
+source_files()
