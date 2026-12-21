@@ -10,6 +10,7 @@ import (
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
 	pathz "github.com/openconfig/gnsi/pathz"
 	"github.com/sonic-net/sonic-gnmi/pathz_authorizer"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
@@ -95,8 +96,8 @@ func filePathzRun(t *testing.T) string {
 		_, err := s.Get(filePathzCtx(t, user), &gnmipb.GetRequest{Path: paths, Encoding: gnmipb.Encoding_JSON_IETF})
 		code := filePathzOutcome(err)
 		if err != nil {
-			if c := status.Code(err).String(); c != "PermissionDenied" && c != "Unauthenticated" {
-				code = "ok" // past the pathz stage
+			if c := status.Code(err); c != codes.PermissionDenied && c != codes.Unauthenticated {
+				code = "ok"
 			}
 		} else {
 			code = "ok"
@@ -106,7 +107,7 @@ func filePathzRun(t *testing.T) string {
 	set := func(user, label string, req *gnmipb.SetRequest) {
 		_, err := s.Set(filePathzCtx(t, user), req)
 		code := "ok"
-		if c := status.Code(err); c == 7 || c == 16 { // PermissionDenied, Unauthenticated
+		if c := status.Code(err); c == codes.PermissionDenied || c == codes.Unauthenticated {
 			code = c.String()
 		}
 		fmt.Fprintf(&out, "set %s %s: %s\n", orNoUser(user), label, code)

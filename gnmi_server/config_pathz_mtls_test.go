@@ -100,7 +100,7 @@ const (
 	pathzTestRulePath = "/openconfig-interfaces:interfaces/interface[name=" + pathzTestIface + "]/config/description"
 )
 
-func newPathzMTLSEnv(t *testing.T) *pathzMTLSEnv {
+func newPathzMTLSEnv(t *testing.T, reauthInterval time.Duration) *pathzMTLSEnv {
 	t.Helper()
 	ctx := context.Background()
 	ns, err := sdcfg.GetDbDefaultNamespace()
@@ -142,7 +142,7 @@ func newPathzMTLSEnv(t *testing.T) *pathzMTLSEnv {
 		UserAuth:                AuthTypes{"cert": true},
 		ConfigTableName:         "GNMI_CLIENT_CERT",
 		ConfigDBPathz:           true,
-		SubscribeReauthInterval: 300 * time.Millisecond,
+		SubscribeReauthInterval: reauthInterval,
 		ImgDir:                  "/tmp",
 	}, tlsOpts, nil)
 	if err != nil {
@@ -259,7 +259,7 @@ func (e *pathzMTLSEnv) install(allowedRead, allowedWrite, deniedRead, deniedWrit
 }
 
 func TestConfigPathzMTLSEndToEnd(t *testing.T) {
-	e := newPathzMTLSEnv(t)
+	e := newPathzMTLSEnv(t, 300*time.Millisecond)
 	allowed := e.client(e.ca, pathzCNAllowed)
 	denied := e.client(e.ca, pathzCNDenied)
 	bystander := e.client(e.ca, pathzCNBystander)
@@ -293,7 +293,7 @@ func TestConfigPathzMTLSEndToEnd(t *testing.T) {
 }
 
 func TestConfigPathzMTLSRejectsUntrustedCertificates(t *testing.T) {
-	e := newPathzMTLSEnv(t)
+	e := newPathzMTLSEnv(t, 300*time.Millisecond)
 	e.install("PERMIT", "PERMIT", "DENY", "DENY")
 	otherCA := newPathzTestCA(t, "Other CA")
 	for name, c := range map[string]pb.GNMIClient{
@@ -341,20 +341,35 @@ func waitDenied(stream pb.GNMI_SubscribeClient) error {
 }
 
 func TestConfigPathzMTLSSubscribeRevocation(t *testing.T) {
-	e := newPathzMTLSEnv(t)
-	allowed := e.client(e.ca, pathzCNAllowed)
-	e.install("PERMIT", "PERMIT", "DENY", "DENY")
-
-	for name, interval := range map[string]time.Duration{
-		"per-Send check":       20 * time.Second, // the minimum for translib
-		"periodic reauthorize": time.Hour,        // no sample is due, so only the reauth tick can notice
+	for _, tc := range []struct {
+		name           string
+		reauthInterval time.Duration
+		sampleInterval time.Duration
+	}{
+		// The reauth tick never fires, so only the per-Send check can revoke.
+		{"per-Send check", time.Hour, 20 * time.Second}, // 20s is the minimum for translib
+		// No sample is due, so only the reauth tick can notice.
+		{"periodic reauthorize", 300 * time.Millisecond, time.Hour},
 	} {
-		e.install("PERMIT", "PERMIT", "DENY", "DENY")
-		stream, cancel := e.subscribeSample(allowed, interval)
-		e.install("DENY", "PERMIT", "DENY", "DENY")
-		if err := waitDenied(stream); status.Code(err) != codes.PermissionDenied {
-			t.Errorf("%s: revoked stream ended with %v, want PermissionDenied", name, err)
-		}
-		cancel()
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPathzMTLSEnv(t, tc.reauthInterval)
+			allowed := e.client(e.ca, pathzCNAllowed)
+			port := "PORT|" + pathzTestIface
+			if err := e.db.HSet(context.Background(), port, "description", "before").Err(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { e.db.Del(context.Background(), port) })
+			e.install("PERMIT", "PERMIT", "DENY", "DENY")
+			stream, cancel := e.subscribeSample(allowed, tc.sampleInterval)
+			defer cancel()
+			e.install("DENY", "PERMIT", "DENY", "DENY")
+			// A sample is sent only when the value changed.
+			if err := e.db.HSet(context.Background(), port, "description", "after").Err(); err != nil {
+				t.Fatal(err)
+			}
+			if err := waitDenied(stream); status.Code(err) != codes.PermissionDenied {
+				t.Errorf("revoked stream ended with %v, want PermissionDenied", err)
+			}
+		})
 	}
 }
