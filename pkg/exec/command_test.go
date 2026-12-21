@@ -55,6 +55,9 @@ func TestCommandHelperProcess(t *testing.T) {
 			fmt.Fprintln(os.Stdout, "tick")
 			time.Sleep(10 * time.Millisecond)
 		}
+	case "env":
+		fmt.Printf("INHERITED_VAR=%s ADDED_VAR=%s\n", os.Getenv("INHERITED_VAR"), os.Getenv("ADDED_VAR"))
+		os.Exit(0)
 	case "longline":
 		// Without SIGPIPE, a closed pipe does not end the helper: only being
 		// killed does.
@@ -176,6 +179,41 @@ func TestRunHostCommandTimeout(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed >= time.Second {
 		t.Errorf("RunHostCommand() elapsed = %v, want less than 1s", elapsed)
+	}
+}
+
+func TestRunHostCommandEnvironment(t *testing.T) {
+	// Unlike useCommandHelper, leave the command's environment unset, as
+	// exec.CommandContext does, so the helper only runs if it is inherited.
+	t.Setenv(commandHelperEnv, "1")
+	t.Setenv("INHERITED_VAR", "kept")
+	originalExecCommand := execCommandContext
+	execCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCommandHelperProcess$", "--", "env")
+	}
+	t.Cleanup(func() {
+		execCommandContext = originalExecCommand
+	})
+	opts := &RunHostCommandOptions{Environment: []string{"ADDED_VAR=added"}}
+	want := "INHERITED_VAR=kept ADDED_VAR=added"
+
+	result, err := RunHostCommand(context.Background(), "env", nil, opts)
+	if err != nil {
+		t.Fatalf("RunHostCommand() error = %v", err)
+	}
+	if result.Stdout != want+"\n" {
+		t.Errorf("RunHostCommand() stdout = %q, want %q", result.Stdout, want+"\n")
+	}
+
+	var lines []string
+	if _, err := RunHostCommandStream(context.Background(), "env", nil, opts, func(line string) error {
+		lines = append(lines, line)
+		return nil
+	}); err != nil {
+		t.Fatalf("RunHostCommandStream() error = %v", err)
+	}
+	if !reflect.DeepEqual(lines, []string{want}) {
+		t.Errorf("RunHostCommandStream() lines = %q, want %q", lines, []string{want})
 	}
 }
 

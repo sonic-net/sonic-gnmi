@@ -15,10 +15,15 @@ import (
 )
 
 const (
-	defaultPingCount = 5
+	defaultPingCount    = 5
+	defaultPingInterval = int64(time.Second)
+	defaultPingSize     = 56
 	// Smallest interval accepted, to keep a client from flooding the network.
 	minPingInterval = int64(10 * time.Millisecond)
 	maxPingSize     = 65507
+	// Largest data rate, in bytes per second, of a ping that is not a flood.
+	// Such a ping can run for as long as the client keeps the RPC open.
+	maxPingRate = 1 << 20
 	// Largest count of a flood ping, which sends as fast as replies come back.
 	maxFloodCount = 1000
 )
@@ -92,6 +97,18 @@ func pingCommand(req *syspb.PingRequest) (string, []string, error) {
 			return "", nil, fmt.Errorf("size %d is out of range 0-%d", size, maxPingSize)
 		}
 		args = append(args, "-s", strconv.Itoa(int(size)))
+	}
+	if interval := req.GetInterval(); interval != -1 {
+		if interval == 0 {
+			interval = defaultPingInterval
+		}
+		size := int64(req.GetSize())
+		if size == 0 {
+			size = defaultPingSize
+		}
+		if size*int64(time.Second)/interval > maxPingRate {
+			return "", nil, fmt.Errorf("size %d every %dns is above the limit of %d bytes per second", size, interval, maxPingRate)
+		}
 	}
 	if req.GetDoNotFragment() {
 		args = append(args, "-M", "do")

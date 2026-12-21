@@ -90,9 +90,9 @@ func RunHostCommand(ctx context.Context, command string, args []string, opts *Ru
 		cmd.Dir = opts.WorkingDir
 	}
 
-	// Set environment variables if specified
+	// Add environment variables if specified, keeping the inherited ones
 	if len(opts.Environment) > 0 {
-		cmd.Env = append(cmd.Env, opts.Environment...)
+		cmd.Env = append(cmd.Environ(), opts.Environment...)
 	}
 
 	// Capture output
@@ -152,7 +152,7 @@ func RunHostCommandStream(ctx context.Context, command string, args []string, op
 		cmd.Dir = opts.WorkingDir
 	}
 	if len(opts.Environment) > 0 {
-		cmd.Env = append(cmd.Env, opts.Environment...)
+		cmd.Env = append(cmd.Environ(), opts.Environment...)
 	}
 
 	r, w, err := os.Pipe()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -141,6 +142,12 @@ func TestPingCommand(t *testing.T) {
 			wantArgs: []string{"-n", "-c", "100", "-f", "-q", "10.0.0.1"},
 		},
 		{
+			name:     "largest packets at the fastest rate allowed",
+			req:      &syspb.PingRequest{Destination: "10.0.0.1", Count: -1, Interval: 63_000_000, Size: maxPingSize},
+			wantName: "ping",
+			wantArgs: []string{"-n", "-i", "0.063", "-s", "65507", "10.0.0.1"},
+		},
+		{
 			name:     "count -1 pings until cancelled",
 			req:      &syspb.PingRequest{Destination: "10.0.0.1", Count: -1, L3Protocol: types.L3Protocol_IPV4},
 			wantName: "ping",
@@ -172,6 +179,8 @@ func TestPingCommandRejects(t *testing.T) {
 		"negative interval":  {Destination: "10.0.0.1", Interval: -2},
 		"negative wait":      {Destination: "10.0.0.1", Wait: -1},
 		"oversized packet":   {Destination: "10.0.0.1", Size: 70000},
+		"fast large packets": {Destination: "10.0.0.1", Count: -1, Interval: 10_000_000, Size: maxPingSize},
+		"long fast large":    {Destination: "10.0.0.1", Count: math.MaxInt32, Interval: 62_000_000, Size: maxPingSize},
 		"bad network inst":   {Destination: "10.0.0.1", NetworkInstance: "a b"},
 		"unknown l3protocol": {Destination: "10.0.0.1", L3Protocol: types.L3Protocol(9)},
 	} {
