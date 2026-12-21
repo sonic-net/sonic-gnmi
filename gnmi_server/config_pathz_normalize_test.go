@@ -65,3 +65,134 @@ func TestHLDExampleRulesCompile(t *testing.T) {
 		t.Error("a rule with a target compiled")
 	}
 }
+
+func keyedPath(elems ...*pb.PathElem) []*pb.Path {
+	return []*pb.Path{{Elem: elems}}
+}
+
+func pe(name string, kv ...string) *pb.PathElem {
+	e := &pb.PathElem{Name: name}
+	if len(kv) > 0 {
+		e.Key = map[string]string{}
+	}
+	for i := 0; i+1 < len(kv); i += 2 {
+		e.Key[kv[i]] = kv[i+1]
+	}
+	return e
+}
+
+func subinterface(index string) []*pb.PathElem {
+	return []*pb.PathElem{pe("interfaces"), pe("interface", "name", "Ethernet0"), pe("subinterfaces"), pe("subinterface", "index", index)}
+}
+
+func aclEntry(seq string) []*pb.PathElem {
+	return []*pb.PathElem{pe("acl"), pe("acl-sets"), pe("acl-set", "name", "A", "type", "ACL_IPV4"), pe("acl-entries"), pe("acl-entry", "sequence-id", seq)}
+}
+
+func TestNormalizeOpenConfigPathTypedKeys(t *testing.T) {
+	path := &pb.Path{Elem: subinterface("00")}
+	if err := normalizeOpenConfigPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := path.Elem[3].Key["index"]; got != "0" {
+		t.Errorf("uint32 key = %q, want 0", got)
+	}
+	if got := path.Elem[1].Key["name"]; got != "Ethernet0" {
+		t.Errorf("string key = %q, want Ethernet0", got)
+	}
+
+	path = &pb.Path{Elem: []*pb.PathElem{pe("interfaces"), pe("interface", "name", "007")}}
+	if err := normalizeOpenConfigPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := path.Elem[1].Key["name"]; got != "007" {
+		t.Errorf("string key with leading zeros = %q, want it unchanged", got)
+	}
+
+	path = &pb.Path{Elem: aclEntry("010")}
+	if err := normalizeOpenConfigPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := path.Elem[4].Key["sequence-id"]; got != "10" {
+		t.Errorf("sequence-id = %q, want 10", got)
+	}
+	if got := path.Elem[2].Key["type"]; got != "ACL_IPV4" {
+		t.Errorf("enum key = %q, want ACL_IPV4", got)
+	}
+
+	path = &pb.Path{Elem: []*pb.PathElem{pe("acl"), pe("acl-sets"), pe("acl-set", "name", "*", "type", "ACL_IPV4"), pe("acl-entries"), pe("acl-entry", "sequence-id", "*")}}
+	if err := normalizeOpenConfigPath(path); err != nil {
+		t.Fatalf("wildcard rule path: %v", err)
+	}
+	if path.Elem[2].Key["name"] != "*" || path.Elem[4].Key["sequence-id"] != "*" {
+		t.Errorf("wildcards changed: %v %v", path.Elem[2].Key, path.Elem[4].Key)
+	}
+
+	path = &pb.Path{Elem: []*pb.PathElem{pe("system"), pe("cpus"), pe("cpu", "index", "ALL")}}
+	if err := normalizeOpenConfigPath(path); err == nil {
+		t.Error("union-typed key accepted without a canonical form")
+	}
+}
+
+func TestNormalizeOpenConfigPathTypedKeyDeny(t *testing.T) {
+	principals := map[string][]string{"cn": {"r"}}
+	compile := func(denyPath string) *configpathz.Policy {
+		rows := map[string]map[string]string{
+			"permit": {"role": "r", "path": "/", "mode": "WRITE", "action": "PERMIT"},
+			"deny":   {"role": "r", "path": denyPath, "mode": "WRITE", "action": "DENY"},
+		}
+		policy, err := configpathz.Compile(rows, principals, normalizeOpenConfigPath)
+		if err != nil {
+			t.Fatal(denyPath, err)
+		}
+		return policy
+	}
+	permits := func(policy *configpathz.Policy, prefix *pb.Path, elems []*pb.PathElem) bool {
+		return policy.Permits("cn", prefix, keyedPath(elems...), pathz.Mode_MODE_WRITE)
+	}
+
+	sub := compile("/interfaces/interface[name=*]/subinterfaces/subinterface[index=0]")
+	for _, index := range []string{"0", "00", "000"} {
+		if permits(sub, nil, subinterface(index)) {
+			t.Errorf("subinterface index=%s permitted", index)
+		}
+	}
+	if !permits(sub, nil, subinterface("1")) || !permits(sub, nil, subinterface("01")) {
+		t.Error("subinterface index=1 denied")
+	}
+	for _, index := range []string{"+0", " 0", "0x0", "0.0", "-0", "1e0", ""} {
+		if permits(sub, nil, subinterface(index)) {
+			t.Errorf("malformed index %q permitted", index)
+		}
+	}
+
+	exact := compile("/interfaces/interface[name=Ethernet0]/subinterfaces/subinterface[index=00]")
+	if permits(exact, nil, subinterface("0")) {
+		t.Error("rule spelled index=00 did not deny index=0")
+	}
+
+	acl := compile("/acl/acl-sets/acl-set[name=A][type=ACL_IPV4]/acl-entries/acl-entry[sequence-id=10]")
+	for _, seq := range []string{"10", "010", "0010"} {
+		if permits(acl, nil, aclEntry(seq)) {
+			t.Errorf("sequence-id=%s permitted", seq)
+		}
+	}
+	if !permits(acl, nil, aclEntry("11")) {
+		t.Error("sequence-id=11 denied")
+	}
+
+	mixed := compile("/acl/acl-sets/acl-set[name=*][type=ACL_IPV4]/acl-entries/acl-entry[sequence-id=010]")
+	if permits(mixed, nil, aclEntry("10")) {
+		t.Error("rule with a wildcard and a padded key did not deny sequence-id=10")
+	}
+
+	elems := aclEntry("010")
+	prefix := &pb.Path{Elem: elems[:3]}
+	if policy := acl; policy.Permits("cn", prefix, keyedPath(elems[3:]...), pathz.Mode_MODE_WRITE) {
+		t.Error("prefix and relative path with sequence-id=010 permitted")
+	}
+	prefix = &pb.Path{Elem: elems[:5]}
+	if acl.Permits("cn", prefix, keyedPath(pe("config")), pathz.Mode_MODE_WRITE) {
+		t.Error("prefix carrying sequence-id=010 permitted a child path")
+	}
+}

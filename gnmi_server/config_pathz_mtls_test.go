@@ -121,7 +121,8 @@ func newPathzMTLSEnv(t *testing.T, reauthInterval time.Duration) *pathzMTLSEnv {
 		cleanup = append(cleanup, key, "GRPC_AUTHZ_PRINCIPAL|"+cn)
 	}
 	cleanup = append(cleanup, "GNMI_PATHZ_RULE|pathz-test-allowed-read", "GNMI_PATHZ_RULE|pathz-test-allowed-write",
-		"GNMI_PATHZ_RULE|pathz-test-denied-read", "GNMI_PATHZ_RULE|pathz-test-denied-write")
+		"GNMI_PATHZ_RULE|pathz-test-denied-read", "GNMI_PATHZ_RULE|pathz-test-denied-write",
+		"GNMI_PATHZ_RULE|pathz-test-permit", "GNMI_PATHZ_RULE|pathz-test-deny")
 	t.Cleanup(func() { db.Del(ctx, cleanup...) })
 	if n, err := db.Keys(ctx, "GNMI_PATHZ_RULE|*").Result(); err != nil || len(n) != 0 {
 		t.Fatalf("GNMI_PATHZ_RULE must start empty: %v, %v", n, err)
@@ -290,6 +291,39 @@ func TestConfigPathzMTLSEndToEnd(t *testing.T) {
 	if status.Code(err) != codes.Unimplemented {
 		t.Errorf("union_replace: %v, want Unimplemented", err)
 	}
+}
+
+func TestConfigPathzMTLSTypedKeySpelling(t *testing.T) {
+	e := newPathzMTLSEnv(t, 300*time.Millisecond)
+	ctx := context.Background()
+	const subinterface = "/openconfig-interfaces:interfaces/interface[name=" + pathzTestIface + "]/subinterfaces/subinterface[index=%s]/config/description"
+	_, err := e.db.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+		tx.HSet(ctx, "GRPC_AUTHZ_PRINCIPAL|"+pathzCNDenied, "roles@", "pathz-test")
+		tx.HSet(ctx, "GNMI_PATHZ_RULE|pathz-test-permit", "principal", pathzCNDenied, "path", "/openconfig-interfaces:interfaces", "mode", "READ", "action", "PERMIT")
+		tx.HSet(ctx, "GNMI_PATHZ_RULE|pathz-test-deny", "principal", pathzCNDenied, "path", fmt.Sprintf(subinterface, "0"), "mode", "READ", "action", "DENY")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := e.client(e.ca, pathzCNDenied)
+	get := func(index string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), pathzPermittedDeadline)
+		defer cancel()
+		path := &pb.Path{Elem: []*pb.PathElem{
+			{Name: "openconfig-interfaces:interfaces"},
+			{Name: "interface", Key: map[string]string{"name": pathzTestIface}},
+			{Name: "subinterfaces"},
+			{Name: "subinterface", Key: map[string]string{"index": index}},
+			{Name: "config"}, {Name: "description"},
+		}}
+		_, err := c.Get(ctx, &pb.GetRequest{Path: []*pb.Path{path}, Encoding: pb.Encoding_JSON_IETF})
+		return err
+	}
+	for _, index := range []string{"0", "00", "000"} {
+		e.expect("index="+index, get(index), true)
+	}
+	e.expect("index=1", get("1"), false)
 }
 
 func TestConfigPathzMTLSRejectsUntrustedCertificates(t *testing.T) {

@@ -262,3 +262,38 @@ func TestConfigPolicyKeyedPermitDoesNotCoverKeylessRequest(t *testing.T) {
 		t.Fatal("PERMIT on interface[name=eth0] must cover that entry")
 	}
 }
+
+func TestConfigPolicyNormalizerCanonicalizesKeys(t *testing.T) {
+	trimZeros := func(p *gnmi.Path) error {
+		for _, e := range p.GetElem() {
+			for k, v := range e.GetKey() {
+				if v != "*" {
+					e.Key[k] = strings.TrimLeft(v, "0")
+				}
+			}
+		}
+		return nil
+	}
+	rows := map[string]map[string]string{
+		"permit": {"principal": "c", "path": "/interfaces", "mode": "READ", "action": "PERMIT"},
+		"deny":   {"principal": "c", "path": "/interfaces/interface[name=*]/subinterfaces/subinterface[index=0010]", "mode": "READ", "action": "DENY"},
+	}
+	policy, err := Compile(rows, map[string][]string{"c": {"r"}}, trimZeros)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := func(index string) []*gnmi.Path {
+		return []*gnmi.Path{{Elem: []*gnmi.PathElem{
+			{Name: "interfaces"}, {Name: "interface", Key: map[string]string{"name": "e"}},
+			{Name: "subinterfaces"}, {Name: "subinterface", Key: map[string]string{"index": index}},
+		}}}
+	}
+	for _, index := range []string{"10", "010", "0010"} {
+		if policy.Permits("c", nil, path(index), pathz.Mode_MODE_READ) {
+			t.Errorf("index=%s permitted", index)
+		}
+	}
+	if !policy.Permits("c", nil, path("11"), pathz.Mode_MODE_READ) {
+		t.Error("index=11 denied")
+	}
+}
