@@ -21,6 +21,7 @@ import (
 	"io"
 	"io/ioutil"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1532,6 +1533,68 @@ func TestNoTLSRequiresLoopbackAddress(t *testing.T) {
 func TestMain(m *testing.M) {
 	defer test_utils.MemLeakCheck()
 	m.Run()
+}
+
+func TestConfigFileFlag(t *testing.T) {
+	originalArgs := os.Args
+	originalDefault := defaultConfigFile
+	t.Cleanup(func() {
+		os.Args = originalArgs
+		defaultConfigFile = originalDefault
+	})
+	const denyConfig = "version: 1\nwrite_deny_cidrs: [192.0.2.0/24, 2001:db8::/32]\nfuture_setting: true\n"
+	baseArgs := []string{"cmd", "-port", "9090", "-noTLS", "-bind_address", "127.0.0.1"}
+	configFileArg := func(name string) func(string) []string {
+		return func(dir string) []string { return []string{"-config_file", filepath.Join(dir, name)} }
+	}
+	for _, tt := range []struct {
+		name            string
+		defaultContent  string
+		explicitContent string
+		extraArgs       func(dir string) []string
+		wantErr         bool
+		deny            bool
+	}{
+		{name: "default file missing"},
+		{name: "default file", defaultContent: denyConfig, deny: true},
+		{name: "default file invalid", defaultContent: "version: 1\nwrite_deny_cidrs: [192.0.2.0/33]\n", wantErr: true},
+		{name: "explicit file", explicitContent: denyConfig, extraArgs: configFileArg("explicit.yaml"), deny: true},
+		{name: "explicit file missing", extraArgs: configFileArg("missing.yaml"), wantErr: true},
+		{name: "empty path disables default file", defaultContent: denyConfig, extraArgs: func(string) []string { return []string{"-config_file="} }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			defaultConfigFile = filepath.Join(dir, "gnmi.yaml")
+			for path, content := range map[string]string{defaultConfigFile: tt.defaultContent, filepath.Join(dir, "explicit.yaml"): tt.explicitContent} {
+				if content == "" {
+					continue
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			os.Args = append([]string{}, baseArgs...)
+			if tt.extraArgs != nil {
+				os.Args = append(os.Args, tt.extraArgs(dir)...)
+			}
+			fs := flag.NewFlagSet("testConfigFile", flag.ContinueOnError)
+			_, cfg, err := setupFlags(fs)
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "config_file") {
+					t.Fatalf("expected config_file error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ip := range []string{"192.0.2.1", "2001:db8::1"} {
+				if got := cfg.WriteDenylist.Denies(&net.TCPAddr{IP: net.ParseIP(ip)}); got != tt.deny {
+					t.Errorf("Denies(%s) = %t, want %t", ip, got, tt.deny)
+				}
+			}
+		})
+	}
 }
 
 func TestPathsBlacklistFlag(t *testing.T) {

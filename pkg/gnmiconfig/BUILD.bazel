@@ -1,0 +1,21 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//tools/bazel:source_files.bzl", "source_files")
+
+go_library(
+    name = "gnmiconfig",
+    srcs = ["gnmiconfig.go"],
+    importpath = "github.com/sonic-net/sonic-gnmi/pkg/gnmiconfig",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/ipdenylist",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "gnmiconfig_test",
+    srcs = ["gnmiconfig_test.go"],
+    embed = [":gnmiconfig"],
+)
+
+source_files()
