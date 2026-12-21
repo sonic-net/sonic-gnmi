@@ -25,6 +25,7 @@ import (
 	"github.com/sonic-net/sonic-gnmi/internal/authentication"
 	"github.com/sonic-net/sonic-gnmi/pkg/bypass"
 	"github.com/sonic-net/sonic-gnmi/pkg/hostsvc"
+	"github.com/sonic-net/sonic-gnmi/pkg/ipdenylist"
 	"github.com/sonic-net/sonic-gnmi/pkg/pathblacklist"
 	operationalhandler "github.com/sonic-net/sonic-gnmi/pkg/server/operational-handler"
 	spb "github.com/sonic-net/sonic-gnmi/proto"
@@ -267,6 +268,10 @@ type Config struct {
 	// PathsBlacklist rejects Get/Set/Subscribe requests referencing
 	// blacklisted paths. Nil disables enforcement.
 	PathsBlacklist *pathblacklist.Policy
+	// WriteDenylist rejects gNMI Set and gNOI/gNSI RPCs that require write
+	// access from matching source IP ranges. Nil disables enforcement. Unix
+	// socket requests are unaffected.
+	WriteDenylist *ipdenylist.Policy
 }
 
 var AuthLock sync.Mutex
@@ -855,6 +860,13 @@ func checkRequiredRoleAccess(auth *common_utils.AuthInfo, target string, writeAc
 func authenticate(config *Config, ctx context.Context, target string, writeAccess bool) (context.Context, error) {
 	rc, ctx := common_utils.GetContext(ctx)
 
+	// Apply the source denylist before the UDS and no-auth shortcuts.
+	if writeAccess {
+		if err := denyWriteFromSource(config, ctx); err != nil {
+			return ctx, err
+		}
+	}
+
 	// Skip authentication for UDS (Unix Domain Socket) connections.
 	// UDS security is enforced at the file-system level via socket permissions.
 	if isUnixPeer(ctx) {
@@ -891,6 +903,18 @@ func authenticate(config *Config, ctx context.Context, target string, writeAcces
 	log.V(5).Infof("authenticate user %v, roles %v", rc.Auth.User, rc.Auth.Roles)
 
 	return ctx, nil
+}
+
+// denyWriteFromSource rejects write RPCs from peers matched by WriteDenylist.
+func denyWriteFromSource(config *Config, ctx context.Context) error {
+	var source net.Addr
+	if remote, ok := peer.FromContext(ctx); ok && remote != nil {
+		source = remote.Addr
+	}
+	if config.WriteDenylist.Denies(source) {
+		return status.Error(codes.PermissionDenied, "writes are not permitted from this source")
+	}
+	return nil
 }
 
 func isUnixPeer(ctx context.Context) bool {
@@ -1204,6 +1228,12 @@ func SaveOnSetEnabled() error {
 func saveOnSetDisabled() error { return nil }
 
 func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetResponse, error) {
+	// Enforce before arbitration and the bypass write path, even without auth.
+	if err := denyWriteFromSource(s.config, ctx); err != nil {
+		common_utils.IncCounter(common_utils.GNMI_SET)
+		common_utils.IncCounter(common_utils.GNMI_SET_FAIL)
+		return nil, err
+	}
 	e := s.ReqFromMaster(req, &s.masterEID)
 	if e != nil {
 		return nil, e
