@@ -1127,7 +1127,8 @@ var gnsiCertzTestCases = []struct {
 		},
 	},
 	{
-		desc: "Rotate_ConcurrentRPC_ReturnsAborted",
+		desc:    "Rotate_ConcurrentRPC_ReturnsAborted",
+		timeout: 10 * time.Second, // Set specifically for this case
 		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
 			// 1) Open stream1 and wait for a response so certzMu is guaranteed held.
 			stream1, err := sc.Rotate(ctx)
