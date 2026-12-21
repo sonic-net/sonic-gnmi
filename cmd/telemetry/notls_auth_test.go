@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"os/user"
@@ -12,6 +18,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +32,7 @@ import (
 	gnmi "github.com/sonic-net/sonic-gnmi/gnmi_server"
 	"github.com/sonic-net/sonic-gnmi/pkg/interceptors"
 	spb_jwt "github.com/sonic-net/sonic-gnmi/proto/gnoi/jwt"
+	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -53,6 +61,28 @@ func setupAuthenticationTest(t *testing.T, extraArgs ...string) (*TelemetryConfi
 		"-bind_address", "127.0.0.1", "-gnmi_translib_write=false",
 		"-gnmi_native_write=false"}, extraArgs...)
 	return setupFlags(flag.NewFlagSet(t.Name(), flag.ContinueOnError))
+}
+
+// newFastTestCert returns a throwaway self-signed ECDSA certificate that is cheap
+// to generate even under -race, unlike the 4096-bit RSA key from testcert.NewCert.
+func newFastTestCert(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now(),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func TestNoTLSAuthenticationConfiguration(t *testing.T) {
@@ -202,6 +232,14 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 				return &interceptors.ServerChain{}, nil
 			})
 			t.Cleanup(patches.Reset)
+			// -insecure generates a 4096-bit RSA key, which can outlast the listener wait
+			// below under -race and coverage on a loaded CI agent.
+			var certGenerated atomic.Bool
+			fastCert := newFastTestCert(t)
+			patches.ApplyFunc(testcert.NewCert, func() (tls.Certificate, error) {
+				certGenerated.Store(true)
+				return fastCert, nil
+			})
 			db := miniredis.RunT(t)
 			var dbClients []*redis.Client
 			var dbMu sync.Mutex
@@ -274,6 +312,9 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 			case address = <-ready:
 			case <-time.After(10 * time.Second):
 				t.Fatal("server did not create a listener")
+			}
+			if mode == "uds-only-default-tls" && !certGenerated.Load() {
+				t.Fatal("default TLS server did not generate its -insecure certificate")
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
