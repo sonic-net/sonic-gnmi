@@ -12,7 +12,6 @@ import (
 	pathz "github.com/openconfig/gnsi/pathz"
 	"github.com/redis/go-redis/v9"
 	"github.com/sonic-net/sonic-gnmi/internal/configpathz"
-	"github.com/sonic-net/sonic-gnmi/internal/configpathz/openconfig"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -40,7 +39,7 @@ func TestConfigPathzReload(t *testing.T) {
 	db := getConfigDbClient(t, ns)
 	defer db.Close()
 	srv := newGNMIHandler(&Config{EnableTranslibWrite: true})
-	srv.configPathz = configpathz.NewAuthorizer(configpathz.NewRedisSource(db, "|"), openconfig.Normalize)
+	srv.configPathz = configpathz.NewAuthorizer(configpathz.NewRedisSource(db, "|"), normalizeOpenConfigPath)
 	ctx := context.Background()
 	const rule = "GNMI_PATHZ_RULE|test-config-pathz"
 	const principal = "GRPC_AUTHZ_PRINCIPAL|test-config-pathz"

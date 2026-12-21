@@ -1,4 +1,4 @@
-package openconfig
+package gnmi
 
 import (
 	"strings"
@@ -9,7 +9,7 @@ import (
 	"github.com/sonic-net/sonic-gnmi/internal/configpathz"
 )
 
-func TestNormalize(t *testing.T) {
+func TestNormalizeOpenConfigPath(t *testing.T) {
 	elem := func(names ...string) *pb.Path {
 		p := &pb.Path{}
 		for _, n := range names {
@@ -23,15 +23,15 @@ func TestNormalize(t *testing.T) {
 		"double qualifier": elem("a:b:c"),
 		"unknown element":  elem("no-such-container"),
 	} {
-		if err := Normalize(path); err == nil {
+		if err := normalizeOpenConfigPath(path); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if err := Normalize(&pb.Path{Origin: "openconfig"}); err != nil {
+	if err := normalizeOpenConfigPath(&pb.Path{Origin: "openconfig"}); err != nil {
 		t.Errorf("empty path: %v", err)
 	}
 	path := elem("openconfig-interfaces:interfaces", "openconfig-interfaces:interface")
-	if err := Normalize(path); err != nil {
+	if err := normalizeOpenConfigPath(path); err != nil {
 		t.Fatal(err)
 	}
 	if got := path.Elem[1].Name; strings.Contains(got, ":") {
@@ -46,7 +46,7 @@ func TestHLDExampleRulesCompile(t *testing.T) {
 		"allow-interface-read": {"role": "reader", "origin": "openconfig", "path": "/interfaces/interface[name=*]", "mode": "READ", "action": "PERMIT"},
 		"deny-interface-write": {"principal": "client.example.com", "path": "/interfaces/interface[name=Ethernet1/2/3]", "mode": "WRITE", "action": "DENY"},
 	}
-	policy, err := configpathz.Compile(rows, principals, Normalize)
+	policy, err := configpathz.Compile(rows, principals, normalizeOpenConfigPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestHLDExampleRulesCompile(t *testing.T) {
 	}
 
 	rows["allow-interface-read"]["target"] = "default"
-	if _, err := configpathz.Compile(rows, principals, Normalize); err == nil {
+	if _, err := configpathz.Compile(rows, principals, normalizeOpenConfigPath); err == nil {
 		t.Error("a rule with a target compiled")
 	}
 }

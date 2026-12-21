@@ -1,6 +1,4 @@
-// Package openconfig keeps the translib-backed path normalizer out of the
-// core policy package so that package tests need no SONiC build.
-package openconfig
+package gnmi
 
 import (
 	"fmt"
@@ -10,10 +8,10 @@ import (
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
 )
 
-// Normalize validates an OpenConfig path and canonicalizes redundant
+// normalizeOpenConfigPath validates an OpenConfig path and canonicalizes redundant
 // module qualifiers, because translib accepts them at every element and all
 // spellings must match one policy path.
-func Normalize(path *gnmipb.Path) error {
+func normalizeOpenConfigPath(path *gnmipb.Path) error {
 	if path.GetTarget() != "" || (path.GetOrigin() != "" && path.GetOrigin() != "openconfig") {
 		return fmt.Errorf("only OpenConfig paths without a target are supported")
 	}

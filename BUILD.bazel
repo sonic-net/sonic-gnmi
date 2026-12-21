@@ -79,7 +79,6 @@ filegroup(
         "//internal/adaptors/redisconn:owner_source_files",
         "//internal/authentication:owner_source_files",
         "//internal/configpathz:owner_source_files",
-        "//internal/configpathz/openconfig:owner_source_files",
         "//internal/localredis:owner_source_files",
         "//internal/diskspace:owner_source_files",
         "//internal/download:owner_source_files",

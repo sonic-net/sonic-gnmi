@@ -7,7 +7,6 @@ import (
 	pathz "github.com/openconfig/gnsi/pathz"
 	"github.com/redis/go-redis/v9"
 	"github.com/sonic-net/sonic-gnmi/internal/configpathz"
-	"github.com/sonic-net/sonic-gnmi/internal/configpathz/openconfig"
 	"github.com/sonic-net/sonic-gnmi/internal/localredis"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
 )
@@ -34,7 +33,7 @@ func newConfigPathz() (*configpathz.Authorizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return configpathz.NewAuthorizer(configpathz.NewRedisSource(redis.NewClient(opts), separator), openconfig.Normalize), nil
+	return configpathz.NewAuthorizer(configpathz.NewRedisSource(redis.NewClient(opts), separator), normalizeOpenConfigPath), nil
 }
 
 func (s *Server) checkPathAccess(ctx context.Context, prefix *gnmipb.Path, paths []*gnmipb.Path, mode pathz.Mode) error {
