@@ -326,6 +326,40 @@ func TestConfigPathzMTLSTypedKeySpelling(t *testing.T) {
 	e.expect("index=1", get("1"), false)
 }
 
+func TestConfigPathzMTLSIPKeySpelling(t *testing.T) {
+	e := newPathzMTLSEnv(t, 300*time.Millisecond)
+	ctx := context.Background()
+	const address = "/openconfig-interfaces:interfaces/interface[name=" + pathzTestIface + "]/subinterfaces/subinterface[index=0]/ipv6/addresses/address[ip=2001:db8::1]"
+	_, err := e.db.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+		tx.HSet(ctx, "GRPC_AUTHZ_PRINCIPAL|"+pathzCNDenied, "roles@", "pathz-test")
+		tx.HSet(ctx, "GNMI_PATHZ_RULE|pathz-test-permit", "principal", pathzCNDenied, "path", "/", "mode", "READ", "action", "PERMIT")
+		tx.HSet(ctx, "GNMI_PATHZ_RULE|pathz-test-deny", "principal", pathzCNDenied, "path", address, "mode", "READ", "action", "DENY")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := e.client(e.ca, pathzCNDenied)
+	get := func(ip string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), pathzPermittedDeadline)
+		defer cancel()
+		path := &pb.Path{Elem: []*pb.PathElem{
+			{Name: "openconfig-interfaces:interfaces"},
+			{Name: "interface", Key: map[string]string{"name": pathzTestIface}},
+			{Name: "subinterfaces"},
+			{Name: "subinterface", Key: map[string]string{"index": "0"}},
+			{Name: "ipv6"}, {Name: "addresses"},
+			{Name: "address", Key: map[string]string{"ip": ip}},
+		}}
+		_, err := c.Get(ctx, &pb.GetRequest{Path: []*pb.Path{path}, Encoding: pb.Encoding_JSON_IETF})
+		return err
+	}
+	for _, ip := range []string{"2001:db8::1", "2001:DB8::1", "2001:0db8:0:0:0:0:0:1", "2001:db8:0:0:0:0:0:1", "2001:db8::0:1"} {
+		e.expect("ip="+ip, get(ip), true)
+	}
+	e.expect("ip=2001:db8::2", get("2001:db8::2"), false)
+}
+
 func TestConfigPathzMTLSRejectsUntrustedCertificates(t *testing.T) {
 	e := newPathzMTLSEnv(t, 300*time.Millisecond)
 	e.install("PERMIT", "PERMIT", "DENY", "DENY")

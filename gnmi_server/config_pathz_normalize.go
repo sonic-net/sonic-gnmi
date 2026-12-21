@@ -10,6 +10,7 @@ import (
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/ygot/ygot"
 	"github.com/openconfig/ygot/ytypes"
+	"github.com/sonic-net/sonic-gnmi/internal/configpathz"
 )
 
 // normalizeOpenConfigPath validates an OpenConfig path and canonicalizes redundant
@@ -42,11 +43,8 @@ func normalizeOpenConfigPath(path *gnmipb.Path) error {
 	return canonicalizeKeys(path)
 }
 
-// canonicalizeKeys rewrites list key values to the spelling of the parsed
-// value, because translib parses them by schema type: sequence-id=010 and
-// sequence-id=10 name the same entry and must match the same rule. A key whose
-// type has no canonical form here (a union) is rejected rather than compared
-// as text. Wildcards and string keys are kept as written.
+// canonicalizeKeys rewrites each non-wildcard key to the form translib matches
+// on. A key with no canonical form here (a union) is an error, not text.
 func canonicalizeKeys(path *gnmipb.Path) error {
 	st := reflect.TypeOf(ocbinds.Device{})
 	for _, elem := range path.GetElem() {
@@ -75,6 +73,14 @@ func canonicalizeKeys(path *gnmipb.Path) error {
 			kt := keyField.Type
 			if kt.Kind() == reflect.Ptr {
 				kt = kt.Elem()
+			}
+			if key == "ip" && kt.Kind() == reflect.String {
+				ip, err := configpathz.CanonicalIP(value)
+				if err != nil {
+					return fmt.Errorf("key %q of %q: %w", key, elem.GetName(), err)
+				}
+				elem.Key[key] = ip
+				continue
 			}
 			parsed, err := ytypes.StringToType(kt, value)
 			if err != nil {

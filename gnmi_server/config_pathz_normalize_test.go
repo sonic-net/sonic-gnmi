@@ -196,3 +196,81 @@ func TestNormalizeOpenConfigPathTypedKeyDeny(t *testing.T) {
 		t.Error("prefix carrying sequence-id=010 permitted a child path")
 	}
 }
+
+func subinterfaceIP(family, ip string) []*pb.PathElem {
+	return append(subinterface("0"), pe(family), pe("addresses"), pe("address", "ip", ip))
+}
+
+func TestNormalizeOpenConfigPathIPKeys(t *testing.T) {
+	for family, tests := range map[string]map[string]string{
+		"ipv6": {
+			"2001:DB8::1":           "2001:db8::1",
+			"2001:0db8:0:0:0:0:0:1": "2001:db8::1",
+			"2001:db8::0:1":         "2001:db8::1",
+			"2001:db8::1":           "2001:db8::1",
+		},
+		"ipv4": {"10.0.0.1": "10.0.0.1"},
+	} {
+		for in, want := range tests {
+			path := &pb.Path{Elem: subinterfaceIP(family, in)}
+			if err := normalizeOpenConfigPath(path); err != nil {
+				t.Errorf("%s: %v", in, err)
+			} else if got := path.Elem[6].Key["ip"]; got != want {
+				t.Errorf("%s = %q, want %q", in, got, want)
+			}
+		}
+	}
+	for _, in := range []string{"", "x", "010.0.0.1", "fe80::1%eth0", "2001:db8::1/64"} {
+		if err := normalizeOpenConfigPath(&pb.Path{Elem: subinterfaceIP("ipv6", in)}); err == nil {
+			t.Errorf("ip=%q accepted", in)
+		}
+	}
+	path := &pb.Path{Elem: subinterfaceIP("ipv6", "*")}
+	if err := normalizeOpenConfigPath(path); err != nil || path.Elem[6].Key["ip"] != "*" {
+		t.Errorf("wildcard ip: %v %v", err, path.Elem[6].Key)
+	}
+}
+
+func TestNormalizeOpenConfigPathIPKeyDeny(t *testing.T) {
+	principals := map[string][]string{"cn": {"r"}}
+	compile := func(ip string) *configpathz.Policy {
+		rows := map[string]map[string]string{
+			"permit": {"role": "r", "path": "/", "mode": "READ", "action": "PERMIT"},
+			"deny": {"role": "r", "mode": "READ", "action": "DENY",
+				"path": "/interfaces/interface[name=Ethernet0]/subinterfaces/subinterface[index=0]/ipv6/addresses/address[ip=" + ip + "]"},
+		}
+		policy, err := configpathz.Compile(rows, principals, normalizeOpenConfigPath)
+		if err != nil {
+			t.Fatal(ip, err)
+		}
+		return policy
+	}
+	for _, rule := range []string{"2001:db8::1", "2001:DB8:0:0:0:0:0:1"} {
+		policy := compile(rule)
+		for _, ip := range []string{"2001:db8::1", "2001:DB8::1", "2001:0db8:0:0:0:0:0:1", "2001:db8:0:0:0:0:0:1", "2001:db8::0:1"} {
+			if policy.Permits("cn", nil, keyedPath(subinterfaceIP("ipv6", ip)...), pathz.Mode_MODE_READ) {
+				t.Errorf("rule %s: ip=%s permitted", rule, ip)
+			}
+		}
+		if !policy.Permits("cn", nil, keyedPath(subinterfaceIP("ipv6", "2001:db8::2")...), pathz.Mode_MODE_READ) {
+			t.Errorf("rule %s: ip=2001:db8::2 denied", rule)
+		}
+	}
+	rows := map[string]map[string]string{
+		"permit": {"role": "r", "path": "/", "mode": "READ", "action": "PERMIT"},
+		"deny": {"role": "r", "mode": "READ", "action": "DENY",
+			"path": "/interfaces/interface[name=Ethernet0]/subinterfaces/subinterface[index=0]/ipv4/addresses/address[ip=10.0.0.1]"},
+	}
+	policy, err := configpathz.Compile(rows, principals, normalizeOpenConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.Permits("cn", nil, keyedPath(subinterfaceIP("ipv4", "10.0.0.1")...), pathz.Mode_MODE_READ) {
+		t.Error("ipv4 deny ignored")
+	}
+	if _, err := configpathz.Compile(map[string]map[string]string{
+		"deny": {"role": "r", "mode": "READ", "action": "DENY", "path": "/interfaces/interface[name=Ethernet0]/subinterfaces/subinterface[index=0]/ipv6/addresses/address[ip=fe80::1%eth0]"},
+	}, principals, normalizeOpenConfigPath); err == nil {
+		t.Error("rule with a zoned address compiled")
+	}
+}

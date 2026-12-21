@@ -297,3 +297,22 @@ func TestConfigPolicyNormalizerCanonicalizesKeys(t *testing.T) {
 		t.Error("index=11 denied")
 	}
 }
+
+func TestCanonicalIP(t *testing.T) {
+	for in, want := range map[string]string{
+		"2001:DB8::1":           "2001:db8::1",
+		"2001:0db8:0:0:0:0:0:1": "2001:db8::1",
+		"2001:db8::0:1":         "2001:db8::1",
+		"::ffff:10.0.0.1":       "10.0.0.1",
+		"10.0.0.1":              "10.0.0.1",
+	} {
+		if got, err := CanonicalIP(in); err != nil || got != want {
+			t.Errorf("CanonicalIP(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "x", "010.0.0.1", "fe80::1%eth0", "2001:db8::1/64", " 10.0.0.1"} {
+		if _, err := CanonicalIP(in); err == nil {
+			t.Errorf("CanonicalIP(%q) accepted", in)
+		}
+	}
+}

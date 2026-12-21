@@ -5,6 +5,7 @@ package configpathz
 import (
 	"crypto/tls"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -40,6 +41,16 @@ func VerifiedCommonName(state tls.ConnectionState) string {
 		return ""
 	}
 	return state.VerifiedChains[0][0].Subject.CommonName
+}
+
+// CanonicalIP renders an address as the backend does (net.ParseIP(s).String()).
+// An unparsable address is an error because the backend cannot name an entry by it.
+func CanonicalIP(s string) (string, error) {
+	ip := net.ParseIP(s)
+	if ip == nil {
+		return "", fmt.Errorf("invalid IP address %q", s)
+	}
+	return ip.String(), nil
 }
 
 func identifier(s string) bool {
