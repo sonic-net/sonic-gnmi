@@ -1,10 +1,12 @@
-package gnmi
+package transl_sub_test
 
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -15,16 +17,29 @@ import (
 	"github.com/Workiva/go-datastructures/queue"
 	"github.com/golang/protobuf/proto"
 	"github.com/openconfig/gnmi/client"
+	_ "github.com/openconfig/gnmi/client/gnmi"
 	gnmipath "github.com/openconfig/gnmi/path"
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
 	extnpb "github.com/openconfig/gnmi/proto/gnmi_ext"
 	"github.com/openconfig/ygot/ygot"
+	"github.com/redis/go-redis/v9"
+	gnmi "github.com/sonic-net/sonic-gnmi/gnmi_server"
 	spb "github.com/sonic-net/sonic-gnmi/proto"
 	spb_gnoi "github.com/sonic-net/sonic-gnmi/proto/gnoi"
+	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	dbconfig "github.com/sonic-net/sonic-gnmi/sonic_db_config"
+	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 )
+
+func init() {
+	// Inform gNMI server to use redis tcp localhost connection
+	sdc.UseRedisLocalTcpPort = true
+	os.Setenv("UNIT_TEST", "1")
+}
 
 // This file contains subscription test cases for translib managed paths
 
@@ -40,7 +55,7 @@ const (
 func TestTranslSubscribe(t *testing.T) {
 	s := createServer(t, 0)
 	go runServer(t, s)
-	defer s.s.Stop()
+	defer s.ForceStop()
 	port := int(s.Port())
 
 	prepareDbTranslib(t)
@@ -939,7 +954,7 @@ func newBundleVersion(t *testing.T, version string) *extnpb.Extension {
 func TestDebugSubscribePreferences(t *testing.T) {
 	s := createServer(t, 0)
 	go runServer(t, s)
-	defer s.s.Stop()
+	defer s.ForceStop()
 	port := int(s.Port())
 
 	/*
@@ -1090,4 +1105,133 @@ func prefsText(prefs []*spb_gnoi.SubscribePreference) string {
 		s = append(s, proto.MarshalTextString(p))
 	}
 	return "[\n" + strings.Join(s, "\n") + "]"
+}
+
+func createClient(t *testing.T, port int) *grpc.ClientConn {
+	t.Helper()
+	cred := credentials.NewTLS(&tls.Config{InsecureSkipVerify: true})
+	conn, err := grpc.Dial(
+		fmt.Sprintf("127.0.0.1:%d", port),
+		grpc.WithTransportCredentials(cred),
+	)
+	if err != nil {
+		t.Fatalf("Dialing to :%d failed: %v", port, err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func createServer(t *testing.T, port int64) *gnmi.Server {
+	t.Helper()
+	certificate, err := testcert.NewCert()
+	if err != nil {
+		t.Fatalf("could not load server key pair: %s", err)
+	}
+	tlsCfg := &tls.Config{
+		ClientAuth:   tls.RequestClientCert,
+		Certificates: []tls.Certificate{certificate},
+	}
+
+	tlsOpts := []grpc.ServerOption{grpc.Creds(credentials.NewTLS(tlsCfg))}
+	cfg := &gnmi.Config{
+		Port:                port,
+		EnableTranslibWrite: true,
+		EnableNativeWrite:   true,
+		Threshold:           100,
+		ImgDir:              "/tmp",
+	}
+	s, err := gnmi.NewServer(cfg, tlsOpts, nil)
+	if err != nil {
+		t.Errorf("Failed to create gNMI server: %v", err)
+	}
+	return s
+}
+
+func runServer(t *testing.T, s *gnmi.Server) {
+	err := s.Serve() // blocks until close
+	if err != nil {
+		t.Fatalf("gRPC server err: %v", err)
+	}
+}
+
+func getRedisClientN(t *testing.T, n int, namespace string) *redis.Client {
+	addr, err := dbconfig.GetDbTcpAddr("COUNTERS_DB", namespace)
+	if err != nil {
+		t.Fatalf("failed to get addr %v", err)
+	}
+	rclient := redis.NewClient(&redis.Options{
+		Network:     "tcp",
+		Addr:        addr,
+		Password:    "", // no password set
+		DB:          n,
+		DialTimeout: 0,
+	})
+	_, err = rclient.Ping(context.Background()).Result()
+	if err != nil {
+		t.Fatalf("failed to connect to redis server %v", err)
+	}
+	return rclient
+}
+
+func getRedisClient(t *testing.T, namespace string) *redis.Client {
+	db, err := dbconfig.GetDbId("COUNTERS_DB", namespace)
+	if err != nil {
+		t.Fatalf("failed to get db %v", err)
+	}
+	return getRedisClientN(t, db, namespace)
+}
+
+func loadDBNotStrict(t *testing.T, rclient *redis.Client, mpi map[string]interface{}) {
+	for key, fv := range mpi {
+		switch fv.(type) {
+		case map[string]interface{}:
+			rclient.HMSet(context.Background(), key, fv.(map[string]interface{})).Result()
+		}
+	}
+}
+
+func prepareDbTranslib(t *testing.T) {
+	ns, _ := dbconfig.GetDbDefaultNamespace()
+	rclient := getRedisClient(t, ns)
+	rclient.FlushDB(context.Background())
+	defer rclient.Close()
+
+	// Enable notifications on the same scoped connection used by this fixture.
+	err := rclient.ConfigSet(context.Background(), "notify-keyspace-events", "KEA").Err()
+	if err != nil {
+		t.Fatal("failed to enable redis keyspace notification ", err)
+	}
+
+	fileName := "../../testdata/db_dump.json"
+	countersPortNameMapByte, err := os.ReadFile(fileName)
+	if err != nil {
+		t.Fatalf("read file %v err: %v", fileName, err)
+	}
+	var rj []map[string]interface{}
+	json.Unmarshal(countersPortNameMapByte, &rj)
+	for n, v := range rj {
+		rclient := getRedisClientN(t, n, ns)
+		loadDBNotStrict(t, rclient, v)
+		rclient.Close()
+	}
+}
+
+func pathToString(q client.Path) string {
+	qq := make(client.Path, len(q))
+	copy(qq, q)
+	// Escape all slashes within a path element. ygot.StringToPath will handle
+	// these escapes.
+	for i, e := range qq {
+		qq[i] = strings.Replace(e, "/", "\\/", -1)
+	}
+	return strings.Join(qq, "/")
+}
+
+func newPbUpdate(path, value string) *gnmipb.Update {
+	p, _ := ygot.StringToStructuredPath(path)
+	v := &gnmipb.TypedValue_JsonIetfVal{JsonIetfVal: []byte(value)}
+	return &gnmipb.Update{
+		Path: p,
+		Val:  &gnmipb.TypedValue{Value: v},
+	}
 }
