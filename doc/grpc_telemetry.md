@@ -839,9 +839,9 @@ An unmapped CN fails authentication with `UNAUTHENTICATED` (16). If the identity
 is mapped but its roles deny the operation, the RPC returns `PERMISSION_DENIED`
 (7). Neither error returns response data.
 
-For example, `Capabilities` checks read access to the `gnmi` target.
-`gnmi_readonly` and `gnmi_readwrite` allow the request, while `gnmi_noaccess`
-denies it.
+A client with a mapped certificate can call `Capabilities` unless its roles
+include `gnmi_noaccess`. Neither `gnmi_readonly` nor `gnmi_readwrite` is
+required. For example, `gnmi_config_db_readonly` alone is sufficient.
 
 # Encryption
 TLS encryption is supported with gRPC communication.
