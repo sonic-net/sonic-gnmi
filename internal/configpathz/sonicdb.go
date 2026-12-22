@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	log "github.com/golang/glog"
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
 )
 
@@ -61,7 +62,11 @@ func (m SonicDB) ParseRule(r Rule) ([]string, error) {
 			break
 		}
 	}
-	return sonicDBElements(r.Target, sep, elems, true)
+	out, err := sonicDBElements(r.Target, sep, elems, true)
+	if err == nil && strings.Contains(strings.Join(out, ""), "/") {
+		log.Warningf("Pathz rule path %q has a key with '/', which requests can never name", r.Path)
+	}
+	return out, err
 }
 
 // Requests are matched on element names only. The backends read some

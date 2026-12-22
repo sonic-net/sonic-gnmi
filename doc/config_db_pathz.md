@@ -28,6 +28,11 @@ two elements `Vlan1000`, `Ethernet0` are the same. Matching is by exact text;
 everything below it. A request is allowed when a PERMIT rule of its mode covers
 it and no DENY rule covers it or lies below it.
 
+Known limit: a name containing `/` is denied (see Routing), so keys with `/`,
+such as `INTERFACE|Ethernet0|10.0.0.1/31`, cannot be read or written by clients
+with rules, and a rule key with `/` never matches. Loading such a rule logs a
+warning.
+
 A request names keys as element names, so `[T, K, F]` (table, key, field) and
 the single name `K|F` (a key that contains the separator) are the same path.
 A PERMIT rule can therefore cover a field of `K` as well as the key `K|F`; a

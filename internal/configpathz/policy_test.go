@@ -136,6 +136,19 @@ func TestPermits(t *testing.T) {
 	}
 }
 
+func TestKeyWithSlashNeverMatches(t *testing.T) {
+	p := compile(t, [4]string{"/INTERFACE[key=Ethernet0|10.0.0.1/31]", "READ", "PERMIT", ""})
+	for _, names := range [][]string{
+		{"INTERFACE", "Ethernet0|10.0.0.1/31"},
+		{"INTERFACE", "Ethernet0", "10.0.0.1/31"},
+		{"INTERFACE", "Ethernet0|10.0.0.1~131"},
+	} {
+		if p.Permits("alice", req(RouteTarget, "CONFIG_DB", pathz.Mode_MODE_READ, elems(names...))) {
+			t.Errorf("%v permitted", names)
+		}
+	}
+}
+
 func TestVirtualAndWholeDB(t *testing.T) {
 	p := compile(t, [4]string{"/", "READ", "PERMIT", "COUNTERS_DB"})
 	if p.Permits("alice", req(RouteTarget, "COUNTERS_DB", pathz.Mode_MODE_READ, elems("COUNTERS", "Ethernet0"))) {
