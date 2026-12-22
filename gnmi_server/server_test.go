@@ -6980,6 +6980,9 @@ func (f *fakeConfigSaver) ConfigSave(fileName string) error {
 	return f.err
 }
 
+// The deprecated SaveOnSetEnabled must stay assignable to SaveStartupConfig.
+var _ func() error = SaveOnSetEnabled
+
 func TestSaveOnSet(t *testing.T) {
 	saver := &fakeConfigSaver{}
 	if err := NewSaveOnSet(saver)(); err != nil {

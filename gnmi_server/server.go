@@ -1219,6 +1219,13 @@ func NewSaveOnSet(saver hostsvc.ConfigSaver) func() error {
 	}
 }
 
+// SaveOnSetEnabled saves the startup configuration through a new D-Bus client.
+//
+// Deprecated: use (*Server).EnableSaveOnSet.
+func SaveOnSetEnabled() error {
+	return NewSaveOnSet(ssc.NewHostDBus())()
+}
+
 // EnableSaveOnSet saves the startup configuration after each successful Set.
 func (s *Server) EnableSaveOnSet() {
 	s.SaveStartupConfig = NewSaveOnSet(s.host.ConfigSaver)
