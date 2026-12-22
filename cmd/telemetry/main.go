@@ -81,6 +81,7 @@ type TelemetryConfig struct {
 	AuthzMetaFile            *string
 	AuthPolicyEnabled        *bool
 	AuthzPolicyFile          *string
+	ConfigDBPathz            *bool
 	EnableStreamMultiplexing *bool
 	MaxRecvMsgSize           *int
 	MaxSendMsgSize           *int
@@ -228,6 +229,7 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 		AuthzMetaFile:            fs.String("authz_meta", "/keys/authz-version.json", "authz policy metadata JSON file"),
 		AuthPolicyEnabled:        fs.Bool("authz_policy_enabled", false, "Enable authz policy. Require insecure flag to be false."),
 		AuthzPolicyFile:          fs.String("authorization_policy_file", "/keys/authorization_policy.json", "Full path name of the JSON authorization policy file."),
+		ConfigDBPathz:            fs.Bool("config_db_pathz", false, "Enable path rules from CONFIG_DB; requires verified client TLS certificates."),
 		EnableStreamMultiplexing: fs.Bool("enable_stream_multiplexing", false, "Allow multiple Subscribe RPCs on a single TCP connection via HTTP/2 stream multiplexing"),
 		MaxRecvMsgSize:           fs.Int("max_recv_msg_size", 4*1024*1024, "Maximum message size in bytes that the server can receive"),
 		MaxSendMsgSize:           fs.Int("max_send_msg_size", 4*1024*1024, "Maximum message size in bytes that the server can send"),
@@ -378,6 +380,10 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 	cfg.AuthzMetaFile = string(*telemetryCfg.AuthzMetaFile)
 	cfg.AuthzPolicy = *telemetryCfg.AuthPolicyEnabled && !*telemetryCfg.Insecure
 	cfg.AuthzPolicyFile = string(*telemetryCfg.AuthzPolicyFile)
+	cfg.ConfigDBPathz = *telemetryCfg.ConfigDBPathz
+	if cfg.ConfigDBPathz && (*telemetryCfg.Insecure || *telemetryCfg.NoTLS || *telemetryCfg.CaCert == "" || *telemetryCfg.AllowNoClientCert || *telemetryCfg.Port <= 0 || *telemetryCfg.UnixSocket != "") {
+		return nil, nil, fmt.Errorf("config_db_pathz requires a TLS-only TCP listener with a CA and mandatory client certificates; set -unix_socket=")
+	}
 	cfg.EnableStreamMultiplexing = *telemetryCfg.EnableStreamMultiplexing
 	return telemetryCfg, cfg, nil
 }

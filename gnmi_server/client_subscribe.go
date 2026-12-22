@@ -1,10 +1,12 @@
 package gnmi
 
 import (
+	"context"
 	"fmt"
 	"github.com/Workiva/go-datastructures/queue"
 	log "github.com/golang/glog"
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
+	pathz "github.com/openconfig/gnsi/pathz"
 	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -42,6 +44,7 @@ type Client struct {
 	closed                   bool
 	q                        *queue.PriorityQueue
 	subscribe                *gnmipb.SubscriptionList
+	bindPathCheck            func(context.Context, *gnmipb.Path, []*gnmipb.Path, pathz.Mode) func() error
 	// Wait for all sub go routine to finish
 	w        sync.WaitGroup
 	fatal    bool
@@ -53,9 +56,9 @@ const logLevelError int = 3
 const logLevelDebug int = 7
 const logLevelMax int = logLevelDebug
 
-// subscribeReauthInterval bounds the lifetime of an established stream after
-// its credentials or authorization are revoked.
-const subscribeReauthInterval = time.Minute
+// defaultSubscribeReauthInterval bounds the lifetime of an established stream
+// after its credentials or authorization are revoked.
+const defaultSubscribeReauthInterval = time.Minute
 
 var connectionManager *ConnectionManager
 var connectionManagerMu sync.Mutex // Protects connectionManager initialization
@@ -176,6 +179,14 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 		return grpc.Errorf(codes.NotFound, "Invalid subscription path: %v %q", err, query)
 	}
 
+	checkPaths := func() error { return nil }
+	if c.bindPathCheck != nil {
+		checkPaths = c.bindPathCheck(ctx, prefix, paths, pathz.Mode_MODE_READ)
+		if err := checkPaths(); err != nil {
+			return err
+		}
+	}
+
 	if o, err := ParseOrigin(paths); err != nil {
 		return err // origin conflict within paths
 	} else if len(origin) == 0 {
@@ -267,9 +278,15 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 	log.V(1).Infof("Client %s running", c)
 	reauthStop := make(chan struct{})
 	reauthErr := make(chan error, 1)
-	go monitorAuthentication(stream.Context(), subscribeReauthInterval, func() error {
-		_, err := authenticate(config, stream.Context(), authTarget, false)
-		return err
+	reauthInterval := config.SubscribeReauthInterval
+	if reauthInterval <= 0 {
+		reauthInterval = defaultSubscribeReauthInterval
+	}
+	go monitorAuthentication(stream.Context(), reauthInterval, func() error {
+		if _, err := authenticate(config, stream.Context(), authTarget, false); err != nil {
+			return err
+		}
+		return checkPaths()
 	}, c.Close, reauthStop, reauthErr)
 	go c.recv(stream)
 	err = c.send(stream, dc)
