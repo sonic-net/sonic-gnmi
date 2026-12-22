@@ -31,6 +31,10 @@ def redis_process(address, family=socket.AF_INET):
                         if ':' in line)['process_id'])
 
 
+# Nothing listens there, so clients fall back to the next address.
+UNREACHABLE = (errno.ECONNREFUSED, errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL, errno.ENETUNREACH)
+
+
 class PortConflict(Exception):
     """Another listener answers on the chosen Redis port."""
 
@@ -52,7 +56,7 @@ def free_port():
                 listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
                 listener.bind(('::1', port))
         except OSError as error:
-            if error.errno not in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            if error.errno not in UNREACHABLE:
                 continue
         return port
     raise RuntimeError('No port is free on both loopback families')
@@ -61,7 +65,7 @@ def free_port():
 def verify_localhost(port, pid):
     """Require every reachable "localhost" address to be this Redis process.
 
-    A refused connection is fine: clients fall back to the next address. A
+    An address nothing listens on (refused, or IPv6 unavailable) is fine. A
     listener that is not our Redis must not be left to swallow the client.
     """
     probed = []
@@ -69,10 +73,13 @@ def verify_localhost(port, pid):
         family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
         try:
             found = redis_process(address[:2], family)
-        except ConnectionRefusedError:
-            probed.append(f'{address[0]}: refused')
-            continue
-        except (OSError, RuntimeError, KeyError, ValueError) as error:
+        except OSError as error:
+            if error.errno in UNREACHABLE:
+                probed.append(f'{address[0]}: unreachable ({errno.errorcode[error.errno]})')
+                continue
+            probed.append(f'{address[0]}: {error!r}')
+            raise PortConflict(probed)
+        except (RuntimeError, KeyError, ValueError) as error:
             probed.append(f'{address[0]}: {error!r}')
             raise PortConflict(probed)
         probed.append(f'{address[0]}: pid {found}')
