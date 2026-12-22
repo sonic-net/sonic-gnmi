@@ -10,6 +10,7 @@ import (
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	"github.com/sonic-net/sonic-gnmi/pkg/gnoi/system"
 	"github.com/sonic-net/sonic-gnmi/pkg/hostsvc"
+	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 
 	log "github.com/golang/glog"
 	"github.com/golang/protobuf/proto"
@@ -46,6 +47,13 @@ func ValidateRebootRequest(req *syspb.RebootRequest) error {
 	}
 
 	return nil
+}
+
+// KillOrRestartProcess stops or restarts a service through a new D-Bus client.
+//
+// Deprecated: the server uses Server.host.ServiceController.
+func KillOrRestartProcess(restart bool, serviceName string) error {
+	return killOrRestartProcess(ssc.NewHostDBus(), restart, serviceName)
 }
 
 func killOrRestartProcess(sc hostsvc.ServiceController, restart bool, serviceName string) error {

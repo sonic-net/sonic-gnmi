@@ -6983,6 +6983,12 @@ func (f *fakeConfigSaver) ConfigSave(fileName string) error {
 // The deprecated SaveOnSetEnabled must stay assignable to SaveStartupConfig.
 var _ func() error = SaveOnSetEnabled
 
+// The deprecated exported names must keep their original shapes.
+var (
+	_ OSBackend                = (*DBusOSBackend)(nil)
+	_ func(bool, string) error = KillOrRestartProcess
+)
+
 func TestSaveOnSet(t *testing.T) {
 	saver := &fakeConfigSaver{}
 	if err := NewSaveOnSet(saver)(); err != nil {

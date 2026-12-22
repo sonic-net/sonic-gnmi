@@ -1226,6 +1226,17 @@ func SaveOnSetEnabled() error {
 	return NewSaveOnSet(ssc.NewHostDBus())()
 }
 
+// DBusOSBackend installs the OS through a new D-Bus client per call.
+//
+// Deprecated: use hostsvc.OSInstaller from Server.host; this type is unused by the server.
+type DBusOSBackend struct{}
+
+// InstallOS implements the OSBackend interface.
+func (d *DBusOSBackend) InstallOS(req string) (string, error) {
+	log.Infof("DBusOSBackend.InstallOS: %v", req)
+	return ssc.NewHostDBus().InstallOS(req)
+}
+
 // EnableSaveOnSet saves the startup configuration after each successful Set.
 func (s *Server) EnableSaveOnSet() {
 	s.SaveStartupConfig = NewSaveOnSet(s.host.ConfigSaver)
