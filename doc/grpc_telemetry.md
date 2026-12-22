@@ -829,7 +829,19 @@ notification: <
 ```
 
 # Authentication
-To be implemented, may support integration with SONiC TACACS. User will be authenticated on per RPC basis.
+
+With `--client_auth cert` and `--config_table_name GNMI_CLIENT_CERT` on a TLS
+listener, the server looks up the verified client certificate's Common Name (CN)
+in `CONFIG_DB` under `GNMI_CLIENT_CERT|<CN>`. The `role@` field lists the roles
+assigned to that identity.
+
+An unmapped CN fails authentication with `UNAUTHENTICATED` (16). If the identity
+is mapped but its roles deny the operation, the RPC returns `PERMISSION_DENIED`
+(7). Neither error returns response data.
+
+For example, `Capabilities` checks read access to the `gnmi` target.
+`gnmi_readonly` and `gnmi_readwrite` allow the request, while `gnmi_noaccess`
+denies it.
 
 # Encryption
 TLS encryption is supported with gRPC communication.
