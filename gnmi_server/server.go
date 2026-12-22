@@ -229,15 +229,15 @@ type Config struct {
 	EnableTranslibWrite bool
 	// LegacySetPayload preserves the pre-spec translib Set payload format.
 	// A nil value keeps compatibility enabled.
-	LegacySetPayload    *bool
-	EnableNativeWrite   bool
-	EnableTranslation   bool
-	ZmqPort             string
-	IdleConnDuration    int
-	ConfigTableName     string
-	GnmiVrf             string
-	Vrf                 string
-	EnableCrl           bool
+	LegacySetPayload  *bool
+	EnableNativeWrite bool
+	EnableTranslation bool
+	ZmqPort           string
+	IdleConnDuration  int
+	ConfigTableName   string
+	GnmiVrf           string
+	Vrf               string
+	EnableCrl         bool
 	// Path to the directory where image is stored.
 	ImgDir     string
 	GetOptions func(*Config) ([]grpc.ServerOption, []certprovider.Provider, error)
