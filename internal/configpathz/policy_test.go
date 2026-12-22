@@ -104,6 +104,8 @@ func TestPermits(t *testing.T) {
 		"leaf-list spelling":      {req(RouteTarget, "CONFIG_DB", R, elems("LST", "k", "lst@")), false},
 		"leaf-list other field":   {req(RouteTarget, "CONFIG_DB", R, elems("LST", "k", "other@")), false},
 		"namespace target":        {req(RouteTarget, "CONFIG_DB/asic0", R, elems("PORT", "Ethernet8")), false},
+		"namespace only target":   {req(RouteTarget, "/asic0", R, elems("PORT", "Ethernet8")), false},
+		"trailing slash target":   {req(RouteTarget, "CONFIG_DB/", R, elems("PORT", "Ethernet8")), false},
 		"key attribute":           {req(RouteTarget, "CONFIG_DB", R, &gnmipb.Path{Elem: []*gnmipb.PathElem{keyed("PORT", "Ethernet8")}}), false},
 		"origin route": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{
 			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "PORT"}, {Name: "Ethernet8"}}}}}, true},
