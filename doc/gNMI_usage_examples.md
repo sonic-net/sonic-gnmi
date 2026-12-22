@@ -87,11 +87,9 @@ also accepted for leaves.
 | `/openconfig-acl:acl/acl-sets/acl-set[name=A1][type=ACL_IPV4]` | `{"config": {"name": "A1", "type": "ACL_IPV4"}}` |
 | `/openconfig-acl:acl/acl-sets/acl-set` | `[{"name": "A1", "type": "ACL_IPV4", "config": {"name": "A1", "type": "ACL_IPV4"}}]` |
 
-The examples above use gNMI specification values when the telemetry server is
-started with `-gnmi_set_legacy_payload=false`. This flag defaults to `true` for
-backward compatibility; in legacy mode, JSON_IETF payloads are forwarded to
-translib unchanged, including RESTCONF-style wrappers. Set it to `false` to
-enable the gNMI specification behavior described above.
+RESTCONF-style wrapped values, such as `{"mtu": 9108}` for `.../config/mtu`,
+are rejected. Send the value of the node at the update path, as required by
+the gNMI specification.
 
 #### Input:
     gnmi_set -insecure -username admin -password sonicadmin -update /openconfig-interfaces:interfaces/interface[name=Ethernet0]/config/mtu:@./mtu.json -target_addr localhost:8080 -xpath_target OC-YANG

@@ -144,11 +144,9 @@ func createServer(t *testing.T, port int64) *Server {
 	}
 
 	tlsOpts := []grpc.ServerOption{grpc.Creds(credentials.NewTLS(tlsCfg))}
-	legacySetPayload := false
 	cfg := &Config{
 		Port:                port,
 		EnableTranslibWrite: true,
-		LegacySetPayload:    &legacySetPayload,
 		EnableNativeWrite:   true,
 		Threshold:           100,
 		ImgDir:              "/tmp",

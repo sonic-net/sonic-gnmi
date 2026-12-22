@@ -175,10 +175,7 @@ func ConvertToURI(prefix, path *gnmipb.Path, opts ...pathutil.PathValidatorOpt) 
 
 // setPayload returns the translib body for a Set replace or update. The path
 // of u must have been validated by ConvertToURI, which qualifies its names.
-func setPayload(prefix *gnmipb.Path, u *gnmipb.Update, replace, legacyPayload bool) ([]byte, error) {
-	if legacyPayload {
-		return u.GetVal().GetJsonIetfVal(), nil
-	}
+func setPayload(prefix *gnmipb.Path, u *gnmipb.Update, replace bool) ([]byte, error) {
 	return restconfbody.FromGNMI(ocbinds.SchemaTree["Device"], GnmiTranslFullPath(prefix, u.GetPath()), u.GetVal(), replace)
 }
 
@@ -269,18 +266,12 @@ func TranslProcessDelete(prefix, delPath *gnmipb.Path, ctx context.Context) erro
 
 /* Replace request handling. */
 func TranslProcessReplace(prefix *gnmipb.Path, entry *gnmipb.Update, ctx context.Context) error {
-	return TranslProcessReplaceWithLegacyPayload(prefix, entry, ctx, false)
-}
-
-// TranslProcessReplaceWithLegacyPayload lets callers retain the pre-spec
-// payload handling when legacyPayload is true.
-func TranslProcessReplaceWithLegacyPayload(prefix *gnmipb.Path, entry *gnmipb.Update, ctx context.Context, legacyPayload bool) error {
 	uri, err := ConvertToURI(prefix, entry.GetPath())
 	if err != nil {
 		return err
 	}
 
-	payload, err := setPayload(prefix, entry, true, legacyPayload)
+	payload, err := setPayload(prefix, entry, true)
 	if err != nil {
 		return err
 	}
@@ -309,18 +300,12 @@ func TranslProcessReplaceWithLegacyPayload(prefix *gnmipb.Path, entry *gnmipb.Up
 
 /* Update request handling. */
 func TranslProcessUpdate(prefix *gnmipb.Path, entry *gnmipb.Update, ctx context.Context) error {
-	return TranslProcessUpdateWithLegacyPayload(prefix, entry, ctx, false)
-}
-
-// TranslProcessUpdateWithLegacyPayload lets callers retain the pre-spec
-// payload handling when legacyPayload is true.
-func TranslProcessUpdateWithLegacyPayload(prefix *gnmipb.Path, entry *gnmipb.Update, ctx context.Context, legacyPayload bool) error {
 	uri, err := ConvertToURI(prefix, entry.GetPath())
 	if err != nil {
 		return err
 	}
 
-	payload, err := setPayload(prefix, entry, false, legacyPayload)
+	payload, err := setPayload(prefix, entry, false)
 	if err != nil {
 		return err
 	}
@@ -357,12 +342,6 @@ func TranslProcessUpdateWithLegacyPayload(prefix *gnmipb.Path, entry *gnmipb.Upd
 
 // TranslProcessBulk - Process Bulk Set request
 func TranslProcessBulk(delete []*gnmipb.Path, replace []*gnmipb.Update, update []*gnmipb.Update, prefix *gnmipb.Path, ctx context.Context) error {
-	return TranslProcessBulkWithLegacyPayload(delete, replace, update, prefix, ctx, false)
-}
-
-// TranslProcessBulkWithLegacyPayload lets callers retain the pre-spec payload
-// handling when legacyPayload is true.
-func TranslProcessBulkWithLegacyPayload(delete []*gnmipb.Path, replace []*gnmipb.Update, update []*gnmipb.Update, prefix *gnmipb.Path, ctx context.Context, legacyPayload bool) error {
 
 	var uri string
 	var err error
@@ -408,7 +387,7 @@ func TranslProcessBulkWithLegacyPayload(delete []*gnmipb.Path, replace []*gnmipb
 		if err != nil {
 			return err
 		}
-		if payload, err = setPayload(prefix, r, true, legacyPayload); err != nil {
+		if payload, err = setPayload(prefix, r, true); err != nil {
 			return err
 		}
 		log.V(5).Infof("Replace path = '%s', payload = %s", uri, payload)
@@ -424,7 +403,7 @@ func TranslProcessBulkWithLegacyPayload(delete []*gnmipb.Path, replace []*gnmipb
 		if err != nil {
 			return err
 		}
-		if payload, err = setPayload(prefix, u, false, legacyPayload); err != nil {
+		if payload, err = setPayload(prefix, u, false); err != nil {
 			return err
 		}
 		log.V(5).Infof("Update path = '%s', payload = %s", uri, payload)
