@@ -51,8 +51,9 @@ type TranslClient struct {
 	wakeChan   chan bool       // wakeChan is used to wake up the client to notify it is the new primary client.
 	extensions []*gnmi_extpb.Extension
 
-	version  *translib.Version // Client version; populated by parseVersion()
-	encoding gnmipb.Encoding
+	version          *translib.Version // Client version; populated by parseVersion()
+	encoding         gnmipb.Encoding
+	legacySetPayload bool
 }
 type pathFromGetReq struct {
 	path *gnmipb.Path
@@ -93,15 +94,18 @@ func NewTranslClient(prefix *gnmipb.Path, getpaths []*gnmipb.Path, ctx context.C
 	client.ctx = ctx
 	client.prefix = prefix
 	client.extensions = extensions
+	client.legacySetPayload = true
+	var addWildcardKeys bool
+	for _, o := range opts {
+		switch opt := o.(type) {
+		case TranslWildcardOption:
+			addWildcardKeys = true
+		case TranslSetLegacyPayloadOption:
+			client.legacySetPayload = bool(opt)
+		}
+	}
 
 	if getpaths != nil {
-		var addWildcardKeys bool
-		for _, o := range opts {
-			if _, ok := o.(TranslWildcardOption); ok {
-				addWildcardKeys = true
-			}
-		}
-
 		client.path2URI = make(map[*gnmipb.Path]string)
 		/* Populate GNMI path to REST URL map. */
 		err = transutil.PopulateClientPaths(prefix, getpaths, &client.path2URI, addWildcardKeys)
@@ -220,16 +224,16 @@ func (c *TranslClient) Set(delete []*gnmipb.Path, replace []*gnmipb.Update, upda
 	}
 
 	if (len(delete) + len(replace) + len(update)) > 1 {
-		return transutil.TranslProcessBulk(delete, replace, update, c.prefix, c.ctx)
+		return transutil.TranslProcessBulkWithLegacyPayload(delete, replace, update, c.prefix, c.ctx, c.legacySetPayload)
 	} else {
 		if len(delete) == 1 {
 			return transutil.TranslProcessDelete(c.prefix, delete[0], c.ctx)
 		}
 		if len(replace) == 1 {
-			return transutil.TranslProcessReplace(c.prefix, replace[0], c.ctx)
+			return transutil.TranslProcessReplaceWithLegacyPayload(c.prefix, replace[0], c.ctx, c.legacySetPayload)
 		}
 		if len(update) == 1 {
-			return transutil.TranslProcessUpdate(c.prefix, update[0], c.ctx)
+			return transutil.TranslProcessUpdateWithLegacyPayload(c.prefix, update[0], c.ctx, c.legacySetPayload)
 		}
 	}
 	return nil
@@ -812,3 +816,9 @@ type TranslClientOption interface {
 type TranslWildcardOption struct{}
 
 func (t TranslWildcardOption) IsTranslClientOption() {}
+
+// TranslSetLegacyPayloadOption preserves the pre-spec Set payload handling
+// when enabled. It is enabled by default for compatibility.
+type TranslSetLegacyPayloadOption bool
+
+func (TranslSetLegacyPayloadOption) IsTranslClientOption() {}

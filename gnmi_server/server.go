@@ -227,6 +227,9 @@ type Config struct {
 	Threshold           int
 	UserAuth            AuthTypes
 	EnableTranslibWrite bool
+	// LegacySetPayload preserves the pre-spec translib Set payload format.
+	// A nil value keeps compatibility enabled.
+	LegacySetPayload    *bool
 	EnableNativeWrite   bool
 	EnableTranslation   bool
 	ZmqPort             string
@@ -1358,7 +1361,11 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 			return nil, grpc.Errorf(codes.Unimplemented, "Translib write is disabled")
 		}
 		/* Create Transl client. */
-		dc, err = sdc.NewTranslClient(prefix, nil, ctx, extensions)
+		legacyPayload := true
+		if s.config.LegacySetPayload != nil {
+			legacyPayload = *s.config.LegacySetPayload
+		}
+		dc, err = sdc.NewTranslClient(prefix, nil, ctx, extensions, sdc.TranslSetLegacyPayloadOption(legacyPayload))
 	}
 
 	if err != nil {

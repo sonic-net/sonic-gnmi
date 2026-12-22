@@ -59,6 +59,7 @@ type TelemetryConfig struct {
 	JwtRefInt                *uint64
 	JwtValInt                *uint64
 	GnmiTranslibWrite        *bool
+	GnmiSetLegacyPayload     *bool
 	GnmiNativeWrite          *bool
 	Threshold                *int
 	StreamingThreshold       *int
@@ -205,6 +206,7 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 		JwtRefInt:                fs.Uint64("jwt_refresh_int", 900, "Seconds before JWT expiry the token can be refreshed."),
 		JwtValInt:                fs.Uint64("jwt_valid_int", 3600, "Seconds that JWT token is valid for."),
 		GnmiTranslibWrite:        fs.Bool("gnmi_translib_write", gnmi.ENABLE_TRANSLIB_WRITE, "Enable gNMI translib write for management framework"),
+		GnmiSetLegacyPayload:     fs.Bool("gnmi_set_legacy_payload", true, "Pass JSON_IETF Set payloads directly to translib for backward compatibility"),
 		GnmiNativeWrite:          fs.Bool("gnmi_native_write", gnmi.ENABLE_NATIVE_WRITE, "Enable gNMI native write"),
 		Threshold:                fs.Int("threshold", 100, "max number of client connections"),
 		WithMasterArbitration:    fs.Bool("with-master-arbitration", false, "Enables master arbitration policy."),
@@ -306,6 +308,7 @@ func setupFlags(fs *flag.FlagSet) (*TelemetryConfig, *gnmi.Config, error) {
 	cfg.Port = int64(*telemetryCfg.Port)
 	cfg.UnixSocket = *telemetryCfg.UnixSocket
 	cfg.EnableTranslibWrite = bool(*telemetryCfg.GnmiTranslibWrite)
+	cfg.LegacySetPayload = telemetryCfg.GnmiSetLegacyPayload
 	cfg.EnableNativeWrite = bool(*telemetryCfg.GnmiNativeWrite)
 	cfg.LogLevel = int(*telemetryCfg.LogLevel)
 	cfg.Threshold = int(*telemetryCfg.Threshold)

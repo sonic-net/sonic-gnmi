@@ -178,11 +178,30 @@ func sameKeyValue(kind yang.TypeKind, jv interface{}, pathVal string) bool {
 // is the key leaf with leafrefs resolved.
 func keyJSON(leaf *yang.Entry, pathVal string) (interface{}, error) {
 	switch leaf.Type.Kind {
-	case yang.Yint8, yang.Yint16, yang.Yint32, yang.Yuint8, yang.Yuint16, yang.Yuint32:
-		if _, err := strconv.ParseFloat(pathVal, 64); err != nil {
+	case yang.Yint8, yang.Yint16, yang.Yint32:
+		bits := 32
+		if leaf.Type.Kind == yang.Yint8 {
+			bits = 8
+		} else if leaf.Type.Kind == yang.Yint16 {
+			bits = 16
+		}
+		n, err := strconv.ParseInt(pathVal, 10, bits)
+		if err != nil {
 			return nil, invalidArg("key %s value %q is not a number", leaf.Name, pathVal)
 		}
-		return json.Number(pathVal), nil
+		return json.Number(strconv.FormatInt(n, 10)), nil
+	case yang.Yuint8, yang.Yuint16, yang.Yuint32:
+		bits := 32
+		if leaf.Type.Kind == yang.Yuint8 {
+			bits = 8
+		} else if leaf.Type.Kind == yang.Yuint16 {
+			bits = 16
+		}
+		n, err := strconv.ParseUint(pathVal, 10, bits)
+		if err != nil {
+			return nil, invalidArg("key %s value %q is not a number", leaf.Name, pathVal)
+		}
+		return json.Number(strconv.FormatUint(n, 10)), nil
 	case yang.Ybool:
 		b, err := strconv.ParseBool(pathVal)
 		if err != nil {
@@ -319,6 +338,8 @@ func scalarJSON(t *yang.YangType, val *gnmipb.TypedValue) (interface{}, error) {
 		return number(t, strconv.FormatUint(v.UintVal, 10)), nil
 	case *gnmipb.TypedValue_FloatVal:
 		return number(t, strconv.FormatFloat(float64(v.FloatVal), 'f', -1, 32)), nil
+	case *gnmipb.TypedValue_DoubleVal:
+		return number(t, strconv.FormatFloat(v.DoubleVal, 'f', -1, 64)), nil
 	case *gnmipb.TypedValue_DecimalVal:
 		str, err := decimalString(v.DecimalVal)
 		if err != nil {

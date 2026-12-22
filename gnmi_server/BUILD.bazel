@@ -159,6 +159,7 @@ native_go_test(
         "set_bypass_authz_test.go",
         "stream_auth_test.go",
         "system_health_cli_test.go",
+        "transl_set_spec_test.go",
         "transl_sub_test.go",
         "virtual_db_test.go",
         "watermark_telemetry_interval_cli_test.go",
