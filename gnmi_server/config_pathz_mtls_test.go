@@ -12,6 +12,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -333,6 +334,41 @@ func TestConfigPathzMTLSSonicDBPaths(t *testing.T) {
 	if status.Code(err) != codes.Unimplemented {
 		t.Errorf("union_replace: %v, want Unimplemented", err)
 	}
+}
+
+// The native writer applies a patch through the host service over D-Bus,
+// which the test environment does not have. Reaching that dial proves the Set
+// was routed to the native writer; that the write lands needs a lab run.
+func TestConfigPathzMTLSSetReachesNativeWriter(t *testing.T) {
+	e := newPathzMTLSEnv(t, time.Hour)
+	restricted := e.client(e.ca, pathzCNRestricted)
+	e.rules(map[string][]string{"w": {"/PATHZ_TEST[key=allowed]/f", "WRITE", "PERMIT"}})
+	origin := pathzForms[1]
+	pathzExpect(t, "Set other field", origin.del(restricted, "PATHZ_TEST", "allowed", "secret"), true)
+	err := origin.del(restricted, "PATHZ_TEST", "allowed", "f")
+	if pathzRejected(err) || !strings.Contains(err.Error(), "dbus") {
+		t.Errorf("permitted Set: %v, want the native writer's D-Bus error", err)
+	}
+}
+
+func TestConfigPathzMTLSAmbiguousShapesDenied(t *testing.T) {
+	e := newPathzMTLSEnv(t, time.Hour)
+	restricted := e.client(e.ca, pathzCNRestricted)
+	e.rules(map[string][]string{
+		"read":  {"/PATHZ_TEST", "READ", "PERMIT"},
+		"write": {"/PATHZ_TEST", "WRITE", "PERMIT"},
+		"deny":  {"/PATHZ_TEST[key=allowed]/f", "READ", "DENY"},
+	})
+	origin := pathzForms[1]
+	pathzExpect(t, "plain", origin.get(restricted, "PATHZ_TEST", "other", "f"), false)
+	pathzExpect(t, "leaf-list spelling of a denied field", origin.get(restricted, "PATHZ_TEST", "allowed", "f@"), true)
+	pathzExpect(t, "slash", origin.del(restricted, "PATHZ_TEST", "other", "f/x"), true)
+	pathzExpect(t, "tilde", origin.del(restricted, "PATHZ_TEST", "allowed~1f"), true)
+	keyed := &pb.Path{Elem: []*pb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"},
+		{Name: "PATHZ_TEST", Key: map[string]string{"key": "other"}}}}
+	pathzExpect(t, "key attribute", pathzGet(restricted, origin.prefix, keyed), true)
+	pathzExpect(t, "other instance", pathzGet(restricted, origin.prefix, pathzDBPath("CONFIG_DB", "asic0", "PATHZ_TEST", "other")), true)
+	pathzExpect(t, "namespace target", pathzGet(restricted, &pb.Path{Target: "CONFIG_DB/asic0"}, pathzDBPath("PATHZ_TEST", "other")), true)
 }
 
 func TestConfigPathzMTLSOtherTargetsDenied(t *testing.T) {

@@ -21,7 +21,8 @@ const (
 )
 
 // SonicDB matches SONiC database paths as the element list
-// [database, table, key parts..., field]. Namespaces are not matched.
+// [database, table, key parts..., field]. Only the default namespace is
+// matched.
 type SonicDB struct {
 	// Separator returns the key separator of a database or an error if the
 	// database is unknown.
@@ -31,8 +32,9 @@ type SonicDB struct {
 	IsVirtual func(names []string) bool
 }
 
-// Rule paths use the YANG form /TABLE[key=KEY]/FIELD. Like the server, a
-// request name and its "key" attribute are both elements.
+// Rule paths use the YANG form /TABLE[key=KEY]/FIELD. A requested key is
+// written as an element name, so [T, K, F] and the single key "K|F" are the
+// same path.
 var sonicDBRuleElem = regexp.MustCompile(`^/([A-Za-z_][A-Za-z0-9_.:-]*)(?:\[key=([^\[\]=]+)\])?`)
 
 func (m SonicDB) ParseRule(r Rule) ([]string, error) {
@@ -62,18 +64,37 @@ func (m SonicDB) ParseRule(r Rule) ([]string, error) {
 	return sonicDBElements(r.Target, sep, elems, true)
 }
 
+// Requests are matched on element names only. The backends read some
+// spellings differently from their text, so those are denied instead:
+// element attributes (a CONFIG_DB Get ignores them), "/" and "~"
+// (a Set turns them into JSON-patch path syntax), a trailing "@" (a leaf-list
+// is read as "field@").
+func checkRequestElems(elems []*gnmipb.PathElem) error {
+	for _, elem := range elems {
+		if len(elem.GetKey()) != 0 {
+			return errors.New("path element keys are not supported")
+		}
+		if name := elem.GetName(); strings.ContainsAny(name, "/~") || strings.HasSuffix(name, "@") {
+			return fmt.Errorf("unsupported element %q", name)
+		}
+	}
+	return nil
+}
+
 func (m SonicDB) Elements(route string, prefix, path *gnmipb.Path) ([]string, error) {
 	if len(prefix.GetElement())+len(path.GetElement()) != 0 {
 		return nil, errors.New("deprecated path elements")
 	}
 	elems := append(append([]*gnmipb.PathElem(nil), prefix.GetElem()...), path.GetElem()...)
+	if err := checkRequestElems(elems); err != nil {
+		return nil, err
+	}
 	var db string
-	var withKey bool
 	switch route {
 	case RouteTarget:
 		parts := strings.Split(prefix.GetTarget(), "/")
-		if len(parts) > 2 {
-			return nil, errors.New("invalid target")
+		if len(parts) != 1 {
+			return nil, errors.New("namespace in target is not supported")
 		}
 		db = parts[0]
 		names := []string{db}
@@ -87,7 +108,10 @@ func (m SonicDB) Elements(route string, prefix, path *gnmipb.Path) ([]string, er
 		if len(path.GetElem()) == 0 || len(elems) < 2 {
 			return nil, errors.New("path lacks database and namespace")
 		}
-		db, elems, withKey = elems[0].GetName(), elems[2:], true
+		if elems[1].GetName() != "localhost" {
+			return nil, errors.New("instance is not supported")
+		}
+		db, elems = elems[0].GetName(), elems[2:]
 	default:
 		return nil, fmt.Errorf("unknown route %q", route)
 	}
@@ -95,7 +119,7 @@ func (m SonicDB) Elements(route string, prefix, path *gnmipb.Path) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	return sonicDBElements(db, sep, elems, withKey)
+	return sonicDBElements(db, sep, elems, false)
 }
 
 func (m SonicDB) separator(db string) (string, error) {
@@ -110,12 +134,13 @@ func (m SonicDB) separator(db string) (string, error) {
 }
 
 // A key written with the separator and the same key written as several
-// elements address the same Redis key, so both are split into parts.
-func sonicDBElements(db, sep string, elems []*gnmipb.PathElem, withKey bool) ([]string, error) {
+// elements address the same Redis key, so both are split into parts. A rule
+// may carry its key as an attribute; a request may not.
+func sonicDBElements(db, sep string, elems []*gnmipb.PathElem, rule bool) ([]string, error) {
 	out := []string{db}
 	for _, elem := range elems {
 		out = append(out, strings.Split(elem.GetName(), sep)...)
-		if key, ok := elem.GetKey()["key"]; ok && withKey {
+		if key, ok := elem.GetKey()["key"]; ok && rule {
 			out = append(out, strings.Split(key, sep)...)
 		}
 	}

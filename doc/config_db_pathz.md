@@ -26,8 +26,12 @@ A key is split at the database key separator, so `Vlan1000|Ethernet0` and the
 two elements `Vlan1000`, `Ethernet0` are the same. Matching is by exact text;
 `*` matches one element, only in a key (`[key=Vlan1000|*]`). A rule covers
 everything below it. A request is allowed when a PERMIT rule of its mode covers
-it and no DENY rule covers it or lies below it. Rules apply to the database in
-every namespace.
+it and no DENY rule covers it or lies below it.
+
+A request names keys as element names, so `[T, K, F]` (table, key, field) and
+the single name `K|F` (a key that contains the separator) are the same path.
+A PERMIT rule can therefore cover a field of `K` as well as the key `K|F`; a
+DENY rule covers both. Only the default namespace is supported.
 
 ## Clients
 
@@ -49,12 +53,16 @@ backend:
 | RPC | Backend and form | Rule element source |
 |---|---|---|
 | Get | prefix target is a database: legacy `DbClient` | target, then path element names |
-| Get, Set, Subscribe | origin `sonic-db`: `MixedDbClient` | path elements `[DB, instance, table, key, field]`; the `key` attribute is an extra element; the instance is ignored |
+| Get, Set, Subscribe | origin `sonic-db`: `MixedDbClient` | path elements `[DB, localhost, table, key, field]` |
 | Subscribe | empty origin and a database target: legacy `DbClient` | as Get |
 | anything else | translib or a non-DB client | denied |
 
-The `key` path attribute is the only one honored, as in the server. The
-fast `bypass` path of Set is not used for clients with rules.
+For clients with rules the following are denied, because the backends read
+them differently from their text: any path element key attribute (such as
+`[key=...]`), `/` or `~` in a name (a Set turns them into JSON-patch path
+syntax), a name ending in `@` (read as a leaf-list), an instance other than
+`localhost`, and a target with a namespace. The fast `bypass` path of Set is
+not used.
 
 ## Adding a path kind
 

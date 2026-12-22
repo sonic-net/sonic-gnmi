@@ -73,6 +73,10 @@ func TestPermits(t *testing.T) {
 		[4]string{"/PORT[key=Ethernet8]", "READ", "PERMIT", ""},
 		[4]string{"/VLAN_MEMBER[key=Vlan1000|*]", "WRITE", "PERMIT", ""},
 		[4]string{"/ROUTE_TABLE[key=10.0.0.0/24]", "READ", "PERMIT", "APPL_DB"},
+		[4]string{"/LST[key=k]/lst", "READ", "DENY", ""},
+		[4]string{"/LST[key=k]", "READ", "PERMIT", ""},
+		[4]string{"/INTERFACE", "WRITE", "PERMIT", ""},
+		[4]string{"/INTERFACE[key=Ethernet0|10.0.0.1/31]", "WRITE", "DENY", ""},
 	)
 	for name, tc := range map[string]struct {
 		req  Request
@@ -92,12 +96,25 @@ func TestPermits(t *testing.T) {
 		"joined key equals split": {req(RouteTarget, "CONFIG_DB", W, elems("VLAN_MEMBER", "Vlan1000|Ethernet0")), true},
 		"other database":          {req(RouteTarget, "APPL_DB", R, elems("PORT", "Ethernet0")), false},
 		"unknown database":        {req(RouteTarget, "STATE_DB", R, elems("PORT", "Ethernet0")), false},
-		"separator is per db":     {req(RouteTarget, "APPL_DB", R, elems("ROUTE_TABLE", "10.0.0.0/24")), true},
-		"namespace target":        {req(RouteTarget, "CONFIG_DB/asic0", R, elems("PORT", "Ethernet8")), true},
+		"slash in name":           {req(RouteTarget, "APPL_DB", R, elems("ROUTE_TABLE", "10.0.0.0/24")), false},
+		"slash in field":          {req(RouteTarget, "CONFIG_DB", W, elems("INTERFACE", "Ethernet4", "mtu/x")), false},
+		"tilde spelling of slash": {req(RouteTarget, "CONFIG_DB", W, elems("INTERFACE", "Ethernet0|10.0.0.1~131")), false},
+		"tilde split key":         {req(RouteTarget, "CONFIG_DB", W, elems("INTERFACE", "Ethernet0", "10.0.0.1~131")), false},
+		"literal tilde":           {req(RouteTarget, "CONFIG_DB", W, elems("INTERFACE", "~0")), false},
+		"leaf-list spelling":      {req(RouteTarget, "CONFIG_DB", R, elems("LST", "k", "lst@")), false},
+		"leaf-list other field":   {req(RouteTarget, "CONFIG_DB", R, elems("LST", "k", "other@")), false},
+		"namespace target":        {req(RouteTarget, "CONFIG_DB/asic0", R, elems("PORT", "Ethernet8")), false},
+		"key attribute":           {req(RouteTarget, "CONFIG_DB", R, &gnmipb.Path{Elem: []*gnmipb.PathElem{keyed("PORT", "Ethernet8")}}), false},
 		"origin route": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{
-			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, keyed("PORT", "Ethernet8")}}}}, true},
+			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "PORT"}, {Name: "Ethernet8"}}}}}, true},
 		"origin route denied key": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{
-			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, keyed("PORT", "Ethernet4")}}}}, false},
+			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "PORT"}, {Name: "Ethernet4"}}}}}, false},
+		"origin route key attribute": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{
+			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, keyed("PORT", "Ethernet8")}}}}, false},
+		"origin route extra attribute": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{
+			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "PORT", Key: map[string]string{"x": "y"}}, {Name: "Ethernet8"}}}}}, false},
+		"origin route other instance": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{
+			elems("CONFIG_DB", "asic0", "PORT", "Ethernet8")}}, false},
 		"origin route split between prefix and path": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R,
 			Prefix: elems("CONFIG_DB", "localhost"), Paths: []*gnmipb.Path{elems("PORT", "Ethernet8")}}, true},
 		"origin route without elems": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{}}}, false},
