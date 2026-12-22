@@ -6993,6 +6993,15 @@ func TestSaveOnSet(t *testing.T) {
 	if err := NewSaveOnSet(saver)(); err != failErr {
 		t.Errorf("Save error = %v, want %v", err, failErr)
 	}
+
+	srv := &Server{host: hostsvc.Services{ConfigSaver: &fakeConfigSaver{}}}
+	srv.EnableSaveOnSet()
+	if err := srv.SaveStartupConfig(); err != nil {
+		t.Errorf("EnableSaveOnSet save failed: %v", err)
+	}
+	if got := srv.host.ConfigSaver.(*fakeConfigSaver).files; len(got) != 1 {
+		t.Errorf("EnableSaveOnSet saved files = %v, want one", got)
+	}
 }
 
 func TestPopulateAuthStructByCommonName(t *testing.T) {

@@ -77,10 +77,6 @@ func TestHostDBusDelegatesAndCloses(t *testing.T) {
 		want string
 	}{
 		{"InstallOS", d.InstallOS, "install-resp"},
-		{"FactoryReset", d.FactoryReset, "reset-resp"},
-		{"HealthzAck", d.HealthzAck, "ack-resp"},
-		{"HealthzCheck", d.HealthzCheck, "check-resp"},
-		{"HealthzCollect", d.HealthzCollect, "collect-resp"},
 	}
 	for _, c := range strCalls {
 		got, err := c.fn("req")
@@ -91,8 +87,7 @@ func TestHostDBusDelegatesAndCloses(t *testing.T) {
 
 	want := []string{
 		"ConfigSave:/etc/sonic/config_db.json", "StopService:snmp", "RestartService:snmp",
-		"ActivateImage:img", "InstallOS:req", "FactoryReset:req",
-		"HealthzAck:req", "HealthzCheck:req", "HealthzCollect:req",
+		"ActivateImage:img", "InstallOS:req",
 	}
 	if len(rc.calls) != len(want) {
 		t.Fatalf("calls = %v, want %v", rc.calls, want)
@@ -123,8 +118,8 @@ func TestHostDBusReturnsErrorsUnchanged(t *testing.T) {
 	if err := d.StopService("s"); err != callErr {
 		t.Errorf("StopService error = %v, want %v", err, callErr)
 	}
-	if _, err := d.HealthzCheck("r"); err != callErr {
-		t.Errorf("HealthzCheck error = %v, want %v", err, callErr)
+	if _, err := d.InstallOS("r"); err != callErr {
+		t.Errorf("InstallOS error = %v, want %v", err, callErr)
 	}
 	if rc.closed != 2 {
 		t.Errorf("closed %d times, want 2", rc.closed)
@@ -134,7 +129,7 @@ func TestHostDBusReturnsErrorsUnchanged(t *testing.T) {
 func TestNewHostServicesPopulatesAll(t *testing.T) {
 	s := NewHostServices()
 	if s.ConfigSaver == nil || s.ServiceController == nil || s.ImageActivator == nil ||
-		s.OSInstaller == nil || s.Resetter == nil || s.Healthz == nil {
+		s.OSInstaller == nil {
 		t.Errorf("NewHostServices left a field nil: %+v", s)
 	}
 }

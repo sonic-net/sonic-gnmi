@@ -15,8 +15,6 @@ var (
 	_ hostsvc.ServiceController = (*HostDBus)(nil)
 	_ hostsvc.ImageActivator    = (*HostDBus)(nil)
 	_ hostsvc.OSInstaller       = (*HostDBus)(nil)
-	_ hostsvc.Resetter          = (*HostDBus)(nil)
-	_ hostsvc.Healthz           = (*HostDBus)(nil)
 )
 
 // NewHostDBus returns a D-Bus backed implementation.
@@ -32,8 +30,6 @@ func NewHostServices() hostsvc.Services {
 		ServiceController: d,
 		ImageActivator:    d,
 		OSInstaller:       d,
-		Resetter:          d,
-		Healthz:           d,
 	}
 }
 
@@ -76,20 +72,4 @@ func (d *HostDBus) ActivateImage(image string) error {
 
 func (d *HostDBus) InstallOS(req string) (string, error) {
 	return d.doString(func(sc Service) (string, error) { return sc.InstallOS(req) })
-}
-
-func (d *HostDBus) FactoryReset(req string) (string, error) {
-	return d.doString(func(sc Service) (string, error) { return sc.FactoryReset(req) })
-}
-
-func (d *HostDBus) HealthzAck(req string) (string, error) {
-	return d.doString(func(sc Service) (string, error) { return sc.HealthzAck(req) })
-}
-
-func (d *HostDBus) HealthzCheck(req string) (string, error) {
-	return d.doString(func(sc Service) (string, error) { return sc.HealthzCheck(req) })
-}
-
-func (d *HostDBus) HealthzCollect(req string) (string, error) {
-	return d.doString(func(sc Service) (string, error) { return sc.HealthzCollect(req) })
 }

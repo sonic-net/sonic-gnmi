@@ -1219,9 +1219,9 @@ func NewSaveOnSet(saver hostsvc.ConfigSaver) func() error {
 	}
 }
 
-// SaveOnSetEnabled saves configuration to a file
-func SaveOnSetEnabled() error {
-	return NewSaveOnSet(ssc.NewHostDBus())()
+// EnableSaveOnSet saves the startup configuration after each successful Set.
+func (s *Server) EnableSaveOnSet() {
+	s.SaveStartupConfig = NewSaveOnSet(s.host.ConfigSaver)
 }
 
 // SaveOnSetDisabeld does nothing.

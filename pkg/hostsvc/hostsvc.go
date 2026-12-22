@@ -25,24 +25,10 @@ type OSInstaller interface {
 	InstallOS(req string) (string, error)
 }
 
-// Resetter performs a factory reset. Request and response are JSON.
-type Resetter interface {
-	FactoryReset(req string) (string, error)
-}
-
-// Healthz serves the healthz component operations. Requests and responses are JSON.
-type Healthz interface {
-	HealthzAck(req string) (string, error)
-	HealthzCheck(req string) (string, error)
-	HealthzCollect(req string) (string, error)
-}
-
 // Services groups the host operations available to the server.
 type Services struct {
 	ConfigSaver       ConfigSaver
 	ServiceController ServiceController
 	ImageActivator    ImageActivator
 	OSInstaller       OSInstaller
-	Resetter          Resetter
-	Healthz           Healthz
 }

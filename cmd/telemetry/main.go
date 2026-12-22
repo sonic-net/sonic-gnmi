@@ -669,7 +669,7 @@ func startGNMIServer(telemetryCfg *TelemetryConfig, cfg *gnmi.Config, serverCont
 			return
 		}
 		if *telemetryCfg.WithSaveOnSet {
-			s.SaveStartupConfig = gnmi.SaveOnSetEnabled
+			s.EnableSaveOnSet()
 		}
 
 		if *telemetryCfg.WithMasterArbitration {
