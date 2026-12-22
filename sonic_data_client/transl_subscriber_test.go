@@ -53,6 +53,40 @@ func TestNotify(t *testing.T) {
 		})
 	}
 }
+func TestNotifyWithSuperSub(t *testing.T) {
+	t.Cleanup(clearSuperSubscriptions)
+	msg := &spb.Notification{Update: []*spb.Update{{Path: &spb.Path{Target: "test"}}}}
+	newSubscriber := func() *translSubscriber {
+		ts := &translSubscriber{client: &TranslClient{q: queue.NewPriorityQueue(10, false)}}
+		ts.msgBuilder = func(*translib.SubscribeResponse, *translSubscriber) (*spb.Notification, error) {
+			return msg, nil
+		}
+		ts.client.addClientToSuperSubscription(SAMPLE_SUB)
+		return ts
+	}
+
+	// A nil value is a shared update fanned out through the SuperSubscription.
+	ts := newSubscriber()
+	if err := ts.notify(nil); err != nil {
+		t.Fatalf("notify failed: %v", err)
+	}
+	if got := ts.client.superSub.sharedUpdates.Load(); got != 1 {
+		t.Errorf("sharedUpdates = %v, want 1", got)
+	}
+	if ts.client.q.Len() != 1 {
+		t.Errorf("queue length = %v, want 1", ts.client.q.Len())
+	}
+
+	// A non-nil value is exclusive to this client's queue.
+	ts = newSubscriber()
+	if err := ts.notify(&translib.SubscribeResponse{}); err != nil {
+		t.Fatalf("notify failed: %v", err)
+	}
+	if got := ts.client.superSub.exclusiveUpdates.Load(); got != 1 {
+		t.Errorf("exclusiveUpdates = %v, want 1", got)
+	}
+}
+
 func TestNotifyNil(t *testing.T) {
 	tests := []struct {
 		name        string
