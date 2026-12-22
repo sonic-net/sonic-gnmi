@@ -173,8 +173,8 @@ func ConvertToURI(prefix, path *gnmipb.Path, opts ...pathutil.PathValidatorOpt) 
 	return ygot.PathToString(fullPath)
 }
 
-// setPayload returns the translib body for a Set replace or update. The path
-// of u must have been validated by ConvertToURI, which qualifies its names.
+// setPayload converts a gNMI node value into the JSON body translib expects
+// for a Set replace or update. ConvertToURI validates and qualifies its path.
 func setPayload(prefix *gnmipb.Path, u *gnmipb.Update, replace bool) ([]byte, error) {
 	return restconfbody.FromGNMI(ocbinds.SchemaTree["Device"], GnmiTranslFullPath(prefix, u.GetPath()), u.GetVal(), replace)
 }
