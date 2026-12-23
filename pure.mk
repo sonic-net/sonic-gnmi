@@ -2,7 +2,7 @@
 # Usage: make -f pure.mk ci
 #
 # Go packages under internal/, pkg/, and cmd/ must remain pure, except the
-# native telemetry entry point, which is covered by Makefile integration tests.
+# native command entry points, which are covered by Makefile integration tests.
 
 # Go configuration
 GO ?= go
@@ -39,10 +39,13 @@ $(GOSEC): | $(TOOLS_BIN_DIR)
 	@$(HOST_GO_ENV) GOBIN=$(TOOLS_BIN_DIR) $(GO) install github.com/securego/gosec/v2/cmd/gosec@v2.28.0
 	@mv $(TOOLS_BIN_DIR)/gosec $@
 
-# Discover packages under the pure roots, excluding only the native command
-# entry point. New packages (including other commands) remain covered by default.
+# Discover packages under the pure roots, excluding the commands that predate
+# the cmd/ move and were never part of the pure suite. New packages (including
+# other commands) remain covered by default.
 PURE_ROOTS := internal pkg cmd
-PURE_PACKAGES := $(filter-out cmd/telemetry,$(shell \
+PURE_EXCLUDED := cmd/telemetry cmd/gnmi_dump cmd/dialout_client_cli \
+	cmd/dialout_server_cli cmd/gnoi_client cmd/gnoi_client/%
+PURE_PACKAGES := $(filter-out $(PURE_EXCLUDED),$(shell \
 	for root in $(PURE_ROOTS); do \
 		if [ -d "$$root" ]; then \
 			find "$$root" -type f -name '*.go' -print; \

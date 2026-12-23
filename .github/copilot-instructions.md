@@ -9,8 +9,7 @@ sonic-gnmi implements the gNMI (gRPC Network Management Interface) and gNOI (gRP
 ```
 sonic-gnmi/
 ├── gnmi_server/         # gNMI server implementation
-├── gnoi_client/         # gNOI client utilities
-├── cmd/telemetry/       # Telemetry service entry point (native dependencies)
+├── cmd/                 # Binary entry points (telemetry, gnoi_client, gnmi_dump, dialout CLIs)
 ├── dialout/             # Dial-out telemetry client
 ├── sonic_data_client/   # SONiC-specific data providers
 ├── sonic_db_config/     # Database configuration handling
@@ -65,7 +64,7 @@ sonic-gnmi/
 go install github.com/sonic-net/sonic-gnmi/cmd/telemetry
 
 # Install dial-out client
-go get -u github.com/sonic-net/sonic-gnmi/dialout/dialout_client_cli
+go get -u github.com/sonic-net/sonic-gnmi/cmd/dialout_client_cli
 
 # Build Debian package
 git clone https://github.com/sonic-net/sonic-gnmi.git
