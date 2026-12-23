@@ -85,6 +85,7 @@ filegroup(
         "//internal/firmware:owner_source_files",
         "//internal/hash:owner_source_files",
         "//internal/redisopts:owner_source_files",
+        "//internal/showcalc:owner_source_files",
         "//patches:owner_source_files",
         "//patches/bazel:owner_source_files",
         "//pathz_authorizer:owner_source_files",
