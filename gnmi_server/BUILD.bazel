@@ -42,6 +42,7 @@ go_library(
     deps = [
         "//common_utils",
         "//internal/authentication",
+        "//internal/configmgmt",
         "//internal/download",
         "//internal/localredis",
         "//pathz_authorizer",
@@ -157,6 +158,7 @@ native_go_test(
         "reboot_cause_cli_test.go",
         "server_test.go",
         "set_bypass_authz_test.go",
+        "sonic_config_service_test.go",
         "stream_auth_test.go",
         "system_health_cli_test.go",
         "transl_sub_test.go",
