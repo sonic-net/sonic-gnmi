@@ -117,6 +117,7 @@ filegroup(
         "//tools/bazel/pam:owner_source_files",
         "//tools/pyang_plugins:owner_source_files",
         "//transl_utils:owner_source_files",
+        "//transl_utils/restconfbody:owner_source_files",
     ],
     visibility = ["//visibility:public"],
 )
