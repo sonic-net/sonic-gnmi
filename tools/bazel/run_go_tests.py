@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 from contextlib import ExitStack
+import errno
 import importlib.util
 import json
 import os
@@ -30,6 +31,63 @@ def redis_process(address, family=socket.AF_INET):
                         if ':' in line)['process_id'])
 
 
+# Nothing listens there, so clients fall back to the next address.
+UNREACHABLE = (errno.ECONNREFUSED, errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL, errno.ENETUNREACH)
+
+
+class PortConflict(Exception):
+    """Another listener answers on the chosen Redis port."""
+
+
+def localhost_addresses(port):
+    """Every address a client resolving "localhost" may try first."""
+    return sorted({info[4] for info in socket.getaddrinfo(
+        'localhost', port, type=socket.SOCK_STREAM)})
+
+
+def free_port():
+    """Pick a port that is free on IPv4 loopback and, where present, IPv6."""
+    for _ in range(50):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        try:
+            with socket.socket(socket.AF_INET6) as listener:
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                listener.bind(('::1', port))
+        except OSError as error:
+            if error.errno not in UNREACHABLE:
+                continue
+        return port
+    raise RuntimeError('No port is free on both loopback families')
+
+
+def verify_localhost(port, pid):
+    """Require every reachable "localhost" address to be this Redis process.
+
+    An address nothing listens on (refused, or IPv6 unavailable) is fine. A
+    listener that is not our Redis must not be left to swallow the client.
+    """
+    probed = []
+    for address in localhost_addresses(port):
+        family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
+        try:
+            found = redis_process(address[:2], family)
+        except OSError as error:
+            if error.errno in UNREACHABLE:
+                probed.append(f'{address[0]}: unreachable ({errno.errorcode[error.errno]})')
+                continue
+            probed.append(f'{address[0]}: {error!r}')
+            raise PortConflict(probed)
+        except (RuntimeError, KeyError, ValueError) as error:
+            probed.append(f'{address[0]}: {error!r}')
+            raise PortConflict(probed)
+        probed.append(f'{address[0]}: pid {found}')
+        if found != pid:
+            raise PortConflict(probed)
+    return probed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('binary', 'runtime', 'common_helper', 'models', 'schema', 'initializer', 'platform', 'anchor'):
@@ -45,6 +103,18 @@ def main():
     spec = importlib.util.spec_from_file_location('common_runtime', args.common_helper)
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
+    attempts = 3
+    for attempt in range(1, attempts + 1):
+        try:
+            return run(args, helper, fixtures)
+        except PortConflict as conflict:
+            # Raised only before any test starts, so a new port is safe to try.
+            print(f'Redis port conflict (attempt {attempt}/{attempts}): {conflict.args[0]}', flush=True)
+            if attempt == attempts:
+                raise RuntimeError(f'Redis port conflict after {attempts} attempts') from conflict
+
+
+def run(args, helper, fixtures):
     with tempfile.TemporaryDirectory(prefix='gnmi-test-', dir='/tmp') as temporary, ExitStack() as cleanup:
         root = Path(temporary)
         runtime, work = root / 'runtime', root / 'work'
@@ -61,9 +131,7 @@ def main():
         config_dir = root / 'redis/sonic-db'
         config_dir.mkdir(parents=True)
         checkpoint = root / 'checkpoint'; checkpoint.mkdir()
-        with socket.socket() as listener:
-            listener.bind(('127.0.0.1', 0))
-            port = listener.getsockname()[1]
+        port = free_port()
         unix_socket = str(root / 'redis.sock')
         config_only = args.suite == 'sonic_db_config'
         config = json.loads(args.anchor.read_text())
@@ -144,7 +212,7 @@ def main():
             environment['PATH'] = str(private_bin) + ':' + environment.get('PATH', '')
         with (root / 'redis.log').open('w+') as log:
             service = subprocess.Popen([str(loader), '--library-path', libpath,
-                str(runtime / 'usr/bin/redis-server'), '--bind', '127.0.0.1', '--port', str(port),
+                str(runtime / 'usr/bin/redis-server'), '--bind', '127.0.0.1', '-::1', '--port', str(port),
                 '--unixsocket', unix_socket, '--save', '', '--appendonly', 'no', '--databases', '32',
                 '--dir', str(root)], stdout=log, stderr=subprocess.STDOUT)
             try:
@@ -159,10 +227,21 @@ def main():
                         pass
                     time.sleep(0.05)
                 else:
-                    log.seek(0); raise RuntimeError(log.read())
+                    log.seek(0); tail = log.read()[-2000:]
+                    if service.poll() is not None:
+                        raise PortConflict([f'redis-server exited {service.returncode}', tail])
+                    raise RuntimeError(tail)
+                # dbinit.py and the tests connect to "localhost", not 127.0.0.1.
+                probed = verify_localhost(port, service.pid)
+                print(f'Redis {service.pid} port {port}; localhost probes: {probed}', flush=True)
                 if not config_only:
-                    subprocess.run([str(args.initializer), '--port', str(port), '--platconf',
-                        str(args.platform), '--overwrite'], cwd=work, env=environment, check=True)
+                    try:
+                        subprocess.run([str(args.initializer), '--port', str(port), '--platconf',
+                            str(args.platform), '--overwrite'], cwd=work, env=environment, check=True)
+                    except subprocess.CalledProcessError:
+                        log.seek(0)
+                        print(f'DB initializer failed; probes {probed}; redis.log tail:\n{log.read()[-2000:]}', flush=True)
+                        raise
                 if args.installed:
                     probe_spec = importlib.util.spec_from_file_location(
                         "gnmi_installed_probe", Path(__file__).with_name("installed_probe.py"))
