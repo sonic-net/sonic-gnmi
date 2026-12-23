@@ -76,6 +76,7 @@ func TestSubscribeModuleOrigins(t *testing.T) {
 
 	tests := []struct {
 		name         string
+		mode         gnmipb.SubscriptionList_Mode
 		prefixOrigin string
 		paths        []string
 		wantCode     codes.Code
@@ -83,24 +84,29 @@ func TestSubscribeModuleOrigins(t *testing.T) {
 	}{
 		{
 			name:         "module origin in prefix",
+			mode:         gnmipb.SubscriptionList_ONCE,
 			prefixOrigin: module,
 			paths:        []string{ethernet0MTU},
 		},
 		{
 			name:  "module origin in path",
+			mode:  gnmipb.SubscriptionList_ONCE,
 			paths: []string{module + ":" + ethernet0MTU},
 		},
 		{
 			name:         "matching prefix and path origins",
+			mode:         gnmipb.SubscriptionList_ONCE,
 			prefixOrigin: module,
 			paths:        []string{module + ":" + ethernet0MTU},
 		},
 		{
 			name:  "canonical and module origins among paths",
+			mode:  gnmipb.SubscriptionList_ONCE,
 			paths: []string{"openconfig:" + ethernet0MTU, module + ":" + ethernet4MTU},
 		},
 		{
 			name:         "conflicting prefix and path origins",
+			mode:         gnmipb.SubscriptionList_ONCE,
 			prefixOrigin: module,
 			paths:        []string{"sonic-db:" + ethernet0MTU},
 			wantCode:     codes.InvalidArgument,
@@ -108,15 +114,31 @@ func TestSubscribeModuleOrigins(t *testing.T) {
 		},
 		{
 			name:      "conflicting path origins",
+			mode:      gnmipb.SubscriptionList_ONCE,
 			paths:     []string{module + ":" + ethernet0MTU, "sonic-db:" + ethernet4MTU},
 			wantCode:  codes.Unimplemented,
 			wantError: "Origin conflict in path",
+		},
+		{
+			name:  "POLL with module origin in path",
+			mode:  gnmipb.SubscriptionList_POLL,
+			paths: []string{module + ":" + ethernet0MTU},
+		},
+		{
+			name:  "STREAM SAMPLE with module origin in path",
+			mode:  gnmipb.SubscriptionList_STREAM,
+			paths: []string{module + ":" + ethernet0MTU},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			timeout := 10 * time.Second
+			if tc.mode == gnmipb.SubscriptionList_STREAM {
+				// The server selects the sample interval, which defaults to 20 seconds.
+				timeout = 45 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 
 			client := gnmipb.NewGNMIClient(createClient(t, int(s.config.Port)))
@@ -125,14 +147,18 @@ func TestSubscribeModuleOrigins(t *testing.T) {
 				t.Fatalf("Subscribe failed: %v", err)
 			}
 			subscribe := &gnmipb.SubscriptionList{
-				Mode:     gnmipb.SubscriptionList_ONCE,
+				Mode:     tc.mode,
 				Encoding: gnmipb.Encoding_PROTO,
 			}
 			if tc.prefixOrigin != "" {
 				subscribe.Prefix = &gnmipb.Path{Origin: tc.prefixOrigin}
 			}
 			for _, path := range tc.paths {
-				subscribe.Subscription = append(subscribe.Subscription, &gnmipb.Subscription{Path: strToPath(path)})
+				sub := &gnmipb.Subscription{Path: strToPath(path)}
+				if tc.mode == gnmipb.SubscriptionList_STREAM {
+					sub.Mode = gnmipb.SubscriptionMode_SAMPLE
+				}
+				subscribe.Subscription = append(subscribe.Subscription, sub)
 			}
 			req := &gnmipb.SubscribeRequest{Request: &gnmipb.SubscribeRequest_Subscribe{Subscribe: subscribe}}
 			if err := stream.Send(req); err != nil {
@@ -146,25 +172,50 @@ func TestSubscribeModuleOrigins(t *testing.T) {
 				return
 			}
 
-			mtuUpdates := 0
-			for {
-				resp, err := stream.Recv()
-				if err != nil {
-					t.Fatalf("expected a sync_response, got %v", err)
+			verifyMTUSnapshot(t, stream, len(tc.paths))
+
+			switch tc.mode {
+			case gnmipb.SubscriptionList_POLL:
+				poll := &gnmipb.SubscribeRequest{Request: &gnmipb.SubscribeRequest_Poll{Poll: &gnmipb.Poll{}}}
+				if err := stream.Send(poll); err != nil {
+					t.Fatalf("sending Poll request: %v", err)
 				}
-				if resp.GetSyncResponse() {
-					break
+				verifyMTUSnapshot(t, stream, len(tc.paths))
+			case gnmipb.SubscriptionList_STREAM:
+				if updates, sync := receiveMTUUpdates(t, stream); updates != 1 || sync {
+					t.Fatalf("expected one MTU sample after initial sync, got %d updates and sync_response=%t", updates, sync)
 				}
-				for _, update := range resp.GetUpdate().GetUpdate() {
-					if update.GetVal().GetUintVal() != 9100 {
-						t.Fatalf("expected MTU 9100, got %v", update.GetVal())
-					}
-					mtuUpdates++
-				}
-			}
-			if mtuUpdates != len(tc.paths) {
-				t.Fatalf("received %d MTU updates before sync_response, want %d", mtuUpdates, len(tc.paths))
 			}
 		})
 	}
+}
+
+func verifyMTUSnapshot(t *testing.T, stream gnmipb.GNMI_SubscribeClient, wantUpdates int) {
+	t.Helper()
+	updates := 0
+	for {
+		n, sync := receiveMTUUpdates(t, stream)
+		updates += n
+		if sync {
+			break
+		}
+	}
+	if updates != wantUpdates {
+		t.Fatalf("received %d MTU updates before sync_response, want %d", updates, wantUpdates)
+	}
+}
+
+func receiveMTUUpdates(t *testing.T, stream gnmipb.GNMI_SubscribeClient) (int, bool) {
+	t.Helper()
+	resp, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("receiving Subscribe response: %v", err)
+	}
+	updates := resp.GetUpdate().GetUpdate()
+	for _, update := range updates {
+		if update.GetVal().GetUintVal() != 9100 {
+			t.Fatalf("expected MTU 9100, got %v", update.GetVal())
+		}
+	}
+	return len(updates), resp.GetSyncResponse()
 }
