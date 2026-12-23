@@ -1045,18 +1045,29 @@ func (s *Server) checkEncodingAndModel(encoding gnmipb.Encoding, models []*gnmip
 	return nil
 }
 
-func ParseOrigin(paths []*gnmipb.Path) (string, error) {
-	origin := ""
-	if len(paths) == 0 {
-		return origin, nil
+// normalizeOrigin maps module-specific OpenConfig origins to the origin used by translib.
+func normalizeOrigin(origin string) string {
+	if strings.HasPrefix(origin, "openconfig-") {
+		return "openconfig"
 	}
+	return origin
+}
+
+func ParseOrigin(paths []*gnmipb.Path) (string, error) {
+	return parseOrigin(paths, nil)
+}
+
+func parseOrigin(paths []*gnmipb.Path, normalize func(string) string) (string, error) {
+	origin := ""
 	for i, path := range paths {
+		pathOrigin := path.Origin
+		if normalize != nil {
+			pathOrigin = normalize(pathOrigin)
+		}
 		if i == 0 {
-			origin = path.Origin
-		} else {
-			if origin != path.Origin {
-				return "", status.Error(codes.Unimplemented, "Origin conflict in path")
-			}
+			origin = pathOrigin
+		} else if origin != pathOrigin {
+			return "", status.Error(codes.Unimplemented, "Origin conflict in path")
 		}
 	}
 	return origin, nil
