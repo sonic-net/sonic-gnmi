@@ -1510,6 +1510,13 @@ func v2rSystemPortVoQStats(paths []string) ([]tablePath, error) {
 	return tblPaths, nil
 }
 
+// IsVirtualPath reports whether the legacy DbClient would try to serve the
+// path, given as the database name followed by element names, from a virtual mapping.
+func IsVirtualPath(paths []string) bool {
+	_, ok := v2rTrie.Find(paths)
+	return ok
+}
+
 func lookupV2R(paths []string) ([]tablePath, error) {
 	n, ok := v2rTrie.Find(paths)
 	if ok {
