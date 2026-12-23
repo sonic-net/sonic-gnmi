@@ -1302,3 +1302,46 @@ func TestConsoleCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthzCheckMethods(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		call   func(c Service, arg string) (string, error)
+	}{
+		{"HealthzStartCheck", "org.SONiC.HostService.debug_info.start_check",
+			func(c Service, arg string) (string, error) { return c.HealthzStartCheck(arg) }},
+		{"HealthzCheckStatus", "org.SONiC.HostService.debug_info.check_status",
+			func(c Service, arg string) (string, error) { return c.HealthzCheckStatus(arg) }},
+		{"HealthzCheckAck", "org.SONiC.HostService.debug_info.check_ack",
+			func(c Service, arg string) (string, error) { return c.HealthzCheckAck(arg) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock1 := gomonkey.ApplyFunc(dbus.SystemBus, func() (*dbus.Conn, error) {
+				return &dbus.Conn{}, nil
+			})
+			defer mock1.Reset()
+			var gotMethod string
+			mock2 := gomonkey.ApplyMethod(reflect.TypeOf(&dbus.Object{}), "Go", func(obj *dbus.Object, method string, flags dbus.Flags, ch chan *dbus.Call, args ...interface{}) *dbus.Call {
+				gotMethod = method
+				ret := &dbus.Call{Body: []interface{}{int32(0), "host-answer"}}
+				ch <- ret
+				return ret
+			})
+			defer mock2.Reset()
+
+			client, err := NewDbusClient()
+			if err != nil {
+				t.Fatalf("NewDbusClient failed: %v", err)
+			}
+			result, err := tc.call(client, "the-argument")
+			if err != nil || result != "host-answer" {
+				t.Fatalf("result %q err %v", result, err)
+			}
+			if gotMethod != tc.method {
+				t.Errorf("method: got %q, want %q", gotMethod, tc.method)
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -90,6 +91,122 @@ var (
 	artifactSleepTime  time.Duration = 5 * time.Second
 )
 
+const (
+	checkStateReady   string = "READY"
+	checkStatePending string = "PENDING"
+	checkStateMissing string = "MISSING"
+	checkStateFailed  string = "FAILED"
+)
+
+// Host error prefixes. healthzHostError maps them to gRPC codes.
+const (
+	hostErrInvalidArgument    string = "INVALID_ARGUMENT"
+	hostErrNotFound           string = "NOT_FOUND"
+	hostErrResourceExhausted  string = "RESOURCE_EXHAUSTED"
+	hostErrFailedPrecondition string = "FAILED_PRECONDITION"
+)
+
+// The host service builds the same names from its collector suffixes (id_regex in
+// sonic-host-services host_modules/diag_collect.py). Keep the two in sync.
+// Check archive ids. Only these use the Check paths of Artifact and Acknowledge.
+var checkArtifactIDPattern = regexp.MustCompile(
+	`^/tmp/dump/[A-Za-z0-9._-]{1,128}(?:_techsupport|_npu_techsupport|_udump)\.tar\.gz$`)
+
+func isCheckArtifactID(id string) bool {
+	return checkArtifactIDPattern.MatchString(id)
+}
+
+// isCheckSideFile reports whether id names a file the host keeps beside a Check archive:
+// the archive while it is being written (.partial) or the note of a failed collection
+// (.failed). These are not artifacts.
+func isCheckSideFile(id string) bool {
+	for _, suffix := range []string{".partial", ".failed"} {
+		if strings.HasSuffix(id, suffix) && isCheckArtifactID(strings.TrimSuffix(id, suffix)) {
+			return true
+		}
+	}
+	return false
+}
+
+// healthzAuth checks gNOI auth for every Healthz call. write is set for Check and
+// for every Acknowledge. A plain role error becomes PermissionDenied on all calls.
+func healthzAuth(config *Config, ctx context.Context, write bool) (context.Context, error) {
+	ctx, err := authenticate(config, ctx, "gnoi", write)
+	if err == nil || status.Code(err) != codes.Unknown {
+		return ctx, err
+	}
+	return ctx, status.Errorf(codes.PermissionDenied, "%v", err)
+}
+
+const checkMimetype string = "application/gzip"
+
+var checkJobIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,200}$`)
+
+func healthzHostError(op string, err error) error {
+	msg := err.Error()
+	code := codes.Internal
+	switch {
+	case strings.HasPrefix(msg, hostErrInvalidArgument):
+		code = codes.InvalidArgument
+	case strings.HasPrefix(msg, hostErrNotFound):
+		code = codes.NotFound
+	case strings.HasPrefix(msg, hostErrResourceExhausted):
+		code = codes.ResourceExhausted
+	case strings.HasPrefix(msg, hostErrFailedPrecondition):
+		code = codes.FailedPrecondition
+	}
+	return status.Errorf(code, "%s: %s", op, msg)
+}
+
+// Plain-text errors of the host's older ack method (debug_info.ack). They carry no code prefix.
+const (
+	legacyAckInvalidPrefix  string = "Invalid artifact"
+	legacyAckNotFoundPrefix string = "Artifact file not found"
+)
+
+// legacyAckError maps the plain-text errors of the host's older ack method to gRPC codes. A path
+// or a file the host refuses is InvalidArgument and a missing file is NotFound. Anything else,
+// such as a failed delete or a D-Bus failure, stays Internal.
+func legacyAckError(err error) error {
+	msg := err.Error()
+	code := codes.Internal
+	switch {
+	case strings.HasPrefix(msg, legacyAckInvalidPrefix):
+		code = codes.InvalidArgument
+	case strings.HasPrefix(msg, legacyAckNotFoundPrefix):
+		code = codes.NotFound
+	}
+	return status.Errorf(code, "Host service error: %v", err)
+}
+
+// requireCheckArtifactReady returns nil when the Check archive can be streamed.
+func requireCheckArtifactReady(id string) error {
+	sc, err := ssc.NewDbusClient()
+	if err != nil {
+		log.Errorf("NewDbusClient error: %v\n", err)
+		return status.Errorf(codes.Internal, "Host service error: %v", err)
+	}
+	defer sc.Close()
+	state, err := sc.HealthzCheckStatus(id)
+	if err != nil {
+		log.Errorf("HealthzCheckStatus() Dbus failed: %v", err)
+		return healthzHostError("Host service error", err)
+	}
+	switch {
+	case state == checkStateReady:
+		return nil
+	case state == checkStatePending:
+		return status.Errorf(codes.Unavailable, "Artifact %s is still being collected", id)
+	case state == checkStateMissing:
+		return status.Errorf(codes.NotFound, "Artifact %s does not exist", id)
+	case strings.HasPrefix(state, checkStateFailed):
+		return status.Errorf(codes.FailedPrecondition, "Artifact %s collection failed: %s",
+			id, strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(state, checkStateFailed), ":")))
+	}
+	log.Errorf("HealthzCheckStatus() returned unknown state %q", state)
+	return status.Errorf(codes.Internal, "Host service returned an unknown artifact state")
+}
+
 func isDebugData(p *types.Path) bool {
 	if p == nil {
 		return false
@@ -163,7 +280,7 @@ func getDebugData(p *types.Path) (*healthz.GetResponse, error) {
 	sc, err := ssc.NewDbusClient()
 	if err != nil {
 		log.Errorf("NewDbusClient error: %v\n", err)
-		return nil, err
+		return nil, status.Errorf(codes.Internal, "Host service error: %v", err)
 	}
 	defer sc.Close()
 	s, err := sc.HealthzCollect(string(b))
@@ -240,7 +357,7 @@ func getDebugData(p *types.Path) (*healthz.GetResponse, error) {
 // Get implements the corresponding RPC.
 func (srv *HealthzServer) Get(ctx context.Context, req *healthz.GetRequest) (*healthz.GetResponse, error) {
 	log.V(1).Infof("Get RPC request Path: %v\n", req.GetPath())
-	ctx, err := authenticate(srv.config, ctx, "gnoi", false)
+	ctx, err := healthzAuth(srv.config, ctx, false)
 	if err != nil {
 		log.Errorf("Healthz.Get authentication failed: %v", err)
 		return nil, err
@@ -259,13 +376,24 @@ func (srv *HealthzServer) Get(ctx context.Context, req *healthz.GetRequest) (*he
 }
 
 func (srv *HealthzServer) Artifact(req *healthz.ArtifactRequest, stream healthz.Healthz_ArtifactServer) error {
-	_, err := authenticate(srv.config, stream.Context(), "gnoi", false)
+	_, err := healthzAuth(srv.config, stream.Context(), false)
 	if err != nil {
 		log.Errorf("Healthz.Artifact authentication failed: %v", err)
 		return err
 	}
 	log.V(1).Infof("Artifact RPC Get request ID: %+v", req.GetId())
 	file := req.GetId()
+	// Every Artifact call requires gNOI read authorization. A Check archive must
+	// also be ready. openHealthzArtifact below keeps every path inside /tmp/dump.
+	cleanFile := filepath.Clean(file)
+	if isCheckArtifactID(cleanFile) {
+		if err := requireCheckArtifactReady(cleanFile); err != nil {
+			return err
+		}
+	} else if isCheckSideFile(cleanFile) {
+		// Never stream a half-written archive or a failure note as if it were an artifact.
+		return status.Errorf(codes.NotFound, "Artifact %s does not exist", file)
+	}
 	file_path := healthzArtifactPath(file)
 
 	f, err := openHealthzArtifact(file)
@@ -292,19 +420,27 @@ func (srv *HealthzServer) Artifact(req *healthz.ArtifactRequest, stream healthz.
 		return status.Errorf(codes.Internal, "Failed to reset file pointer: %v", err)
 	}
 
+	fileType := &healthz.FileArtifactType{
+		Name: file,
+		Size: size,
+		Hash: &types.HashType{
+			Method: types.HashType_SHA256,
+			Hash:   hashSum[:],
+		},
+	}
+	// Check archives use the same header as the Check response: base name, full
+	// path and mimetype. Older ids keep their existing header.
+	if isCheckArtifactID(cleanFile) {
+		fileType.Name = filepath.Base(cleanFile)
+		fileType.Path = cleanFile
+		fileType.Mimetype = checkMimetype
+	}
 	header := &healthz.ArtifactResponse{
 		Contents: &healthz.ArtifactResponse_Header{
 			Header: &healthz.ArtifactHeader{
 				Id: file,
 				ArtifactType: &healthz.ArtifactHeader_File{
-					File: &healthz.FileArtifactType{
-						Name: file,
-						Size: size,
-						Hash: &types.HashType{
-							Method: types.HashType_SHA256,
-							Hash:   hashSum[:],
-						},
-					},
+					File: fileType,
 				},
 			},
 		},
@@ -350,23 +486,52 @@ func (srv *HealthzServer) Artifact(req *healthz.ArtifactRequest, stream healthz.
 }
 
 // Acknowledge implements the corresponding RPC.
+//
+// Acknowledge deletes the artifact on the host instead of setting
+// ComponentStatus.acknowledged. Once List is supported, acknowledged events
+// must be kept and reported with acknowledged=true so that
+// List(include_acknowledged=true) can return them; deletion then moves to
+// retention cleanup instead of Acknowledge.
 func (srv *HealthzServer) Acknowledge(ctx context.Context, req *healthz.AcknowledgeRequest) (*healthz.AcknowledgeResponse, error) {
 	log.V(1).Infof("Acknowledge RPC Get request ID: %+v", req.GetId())
-	_, err := authenticate(srv.config, ctx, "gnoi", true)
+	id := req.GetId()
+	// Every Acknowledge deletes something, so it needs write access.
+	_, err := healthzAuth(srv.config, ctx, true)
 	if err != nil {
 		log.Errorf("Healthz.Acknowledge authentication failed: %v", err)
 		return nil, err
 	}
+	// Status.Id from Check is the job id. Acknowledge takes one artifact id, so a job id
+	// is refused here and nothing reaches the host.
+	if !strings.Contains(id, "/") && checkJobIDPattern.MatchString(id) {
+		return nil, status.Errorf(codes.Unimplemented,
+			"Acknowledge takes an artifact id under /tmp/dump; a job id is not supported, acknowledge each id in Status.Artifacts")
+	}
 	sc, err := ssc.NewDbusClient()
 	if err != nil {
 		log.Errorf("NewDbusClient error: %v\n", err)
-		return nil, err
+		return nil, status.Errorf(codes.Internal, "Host service error: %v", err)
 	}
 	defer sc.Close()
-	_, err = sc.HealthzAck(req.GetId())
+	cleanID := filepath.Clean(id)
+	if isCheckArtifactID(cleanID) {
+		if _, err = sc.HealthzCheckAck(cleanID); err != nil {
+			log.Errorf("HealthzCheckAck() Dbus failed: %v", err)
+			return nil, healthzHostError("Host service error", err)
+		}
+		return &healthz.AcknowledgeResponse{
+			Status: &healthz.ComponentStatus{
+				Path:         req.GetPath(),
+				Id:           cleanID,
+				Acknowledged: true,
+			},
+		}, nil
+	}
+	// Other ids keep the existing delete. The host confines it to /tmp/dump (sonic-host-services #548).
+	_, err = sc.HealthzAck(id)
 	if err != nil {
 		log.Errorf("HealthzAck() Dbus failed: %v", err)
-		return nil, status.Errorf(codes.Internal, "Host service error: %v", err)
+		return nil, legacyAckError(err)
 	}
 
 	return &healthz.AcknowledgeResponse{}, nil
@@ -374,8 +539,4 @@ func (srv *HealthzServer) Acknowledge(ctx context.Context, req *healthz.Acknowle
 
 func (srv *HealthzServer) List(ctx context.Context, req *healthz.ListRequest) (*healthz.ListResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "gNOI Healthz List not implemented")
-}
-
-func (srv *HealthzServer) Check(ctx context.Context, req *healthz.CheckRequest) (*healthz.CheckResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "gNOI Healthz Check not implemented")
 }
