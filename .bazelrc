@@ -8,4 +8,14 @@ build --compilation_mode=opt
 build --strip=never
 build --@io_bazel_rules_go//go/config:tags=gnmi_translib_write,gnmi_native_write
 test --test_output=errors
+# Unit-test build tools must run on the agent rather than require Trixie glibc.
+build:azure-unit --platforms=@platforms//host
+build:azure-unit --host_platform=@platforms//host
+build:azure-unit --@io_bazel_rules_go//go/config:tags=pure
+build:azure-unit --@io_bazel_rules_go//go/config:race=true
+build:azure-unit --@io_bazel_rules_go//go/config:gc_goopts=-N,-l
+build:azure-unit --@io_bazel_rules_go//go/config:gc_linkopts=-extldflags,-no-pie
+test:azure-unit --test_arg=-test.v
+# The existing POSIX ACL fixtures name users outside linux-sandbox's UID map.
+test:azure-unit --strategy=TestRunner=processwrapper-sandbox
 try-import %workspace%/.bazelrc.user
