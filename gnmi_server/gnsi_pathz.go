@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/sonic-net/sonic-gnmi/internal/fileutil"
 	"github.com/sonic-net/sonic-gnmi/pathz_authorizer"
 
 	log "github.com/golang/glog"
@@ -152,7 +153,7 @@ func (srv *GNSIPathzServer) createCheckpoint() error {
 	srv.policyCopy = srv.pathzProcessor.GetPolicy()
 	srv.policyUpdated = false
 	srv.pathzMetadataCopy = srv.pathzMetadata
-	return copyFile(srv.pathzV1Policy, srv.pathzV1PolicyBackup)
+	return fileutil.CopyFile(srv.pathzV1Policy, srv.pathzV1PolicyBackup)
 }
 
 func (srv *GNSIPathzServer) revertPolicy() error {
@@ -191,7 +192,7 @@ func (srv *GNSIPathzServer) Rotate(stream pathz.Pathz_RotateServer) error {
 		return status.Errorf(codes.Aborted, "Concurrent Pathz RPCs are not allowed")
 	}
 	defer pathzMu.Unlock()
-	if err := fileCheck(srv.pathzV1Policy); err != nil {
+	if err := fileutil.CheckFile(srv.pathzV1Policy); err != nil {
 		log.V(0).Infof("Error in reading file %s: %v", srv.pathzV1Policy, err)
 		return status.Errorf(codes.NotFound, "Error in reading file %s: %v", srv.pathzV1Policy, err)
 	}

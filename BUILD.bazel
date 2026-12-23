@@ -82,6 +82,7 @@ filegroup(
         "//internal/diskspace:owner_source_files",
         "//internal/download:owner_source_files",
         "//internal/exec:owner_source_files",
+        "//internal/fileutil:owner_source_files",
         "//internal/firmware:owner_source_files",
         "//internal/hash:owner_source_files",
         "//internal/redisopts:owner_source_files",

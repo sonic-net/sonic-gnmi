@@ -14,6 +14,7 @@ import (
 	"github.com/golang/protobuf/proto"
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/gnsi/pathz"
+	"github.com/sonic-net/sonic-gnmi/internal/fileutil"
 	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -1109,9 +1110,9 @@ func TestGnsiPathzUnimplemented(t *testing.T) {
 // TestGnsiPathzMisc tests implementation of gnsi.pathz other functions used.
 
 func TestGnsiPathzMisc(t *testing.T) {
-	// --- Test copyFile Error scenarios ---
+	// --- Test CopyFile Error scenarios ---
 	t.Run("PathzCopyFile", func(t *testing.T) {
-		if err := copyFile("test", ""); err == nil {
+		if err := fileutil.CopyFile("test", ""); err == nil {
 			t.Error("expected: error, got: nil")
 		}
 	})
@@ -1124,7 +1125,7 @@ func TestGnsiPathzMisc(t *testing.T) {
 		}
 		// Schedule cleanup to remove the temp directory after the test finishes
 		defer os.RemoveAll(tempDir)
-		if err := copyFile(tempDir, ""); err == nil {
+		if err := fileutil.CopyFile(tempDir, ""); err == nil {
 			t.Error("expected: error, got: nil")
 		}
 	})
@@ -1136,7 +1137,7 @@ func TestGnsiPathzMisc(t *testing.T) {
 		}
 		// Schedule cleanup to remove the temp directory after the test finishes
 		defer os.Remove("tempFile")
-		if err := copyFile("", "tempFile"); err == nil {
+		if err := fileutil.CopyFile("", "tempFile"); err == nil {
 			t.Error("expected: error, got: nil")
 		}
 	})
@@ -1148,11 +1149,11 @@ func TestGnsiPathzMisc(t *testing.T) {
 		}
 		// Schedule cleanup to remove the temp directory after the test finishes
 		defer os.Remove("tempFile")
-		if err := copyFile("tempFile", ""); err == nil {
+		if err := fileutil.CopyFile("tempFile", ""); err == nil {
 			t.Error("expected: error, got: nil")
 		}
 	})
-	// --- Test fileCheck Error scenarios ---
+	// --- Test CheckFile Error scenarios ---
 	t.Run("PathzFileCheckNonRegularFile", func(t *testing.T) {
 		// 1. Create a temporary directory to use as the invalid input
 		tempDir, err := os.MkdirTemp("", "testdir")
@@ -1161,7 +1162,7 @@ func TestGnsiPathzMisc(t *testing.T) {
 		}
 		// Schedule cleanup to remove the temp directory after the test finishes
 		defer os.RemoveAll(tempDir)
-		if err := fileCheck(tempDir); err == nil {
+		if err := fileutil.CheckFile(tempDir); err == nil {
 			t.Error("expected: error, got: nil")
 		}
 	})
