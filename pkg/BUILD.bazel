@@ -1,0 +1,7 @@
+load("//tools/bazel:source_files.bzl", "source_files")
+
+# Default to plain Go tests. Packages that need the SONiC runtime override
+# this mapping in their BUILD files.
+# gazelle:map_kind go_test go_test @io_bazel_rules_go//go:def.bzl
+
+source_files()

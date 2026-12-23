@@ -8,10 +8,13 @@ go_library(
     importpath = "github.com/sonic-net/sonic-gnmi/internal/redisopts",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/adaptors/redisconn",
         "@com_github_golang_glog//:glog",
         "@com_github_redis_go_redis_v9//:go-redis",
     ],
 )
+
+# gazelle:map_kind go_test native_go_test //tools/bazel:native_test.bzl
 
 native_go_test(
     name = "redisopts_test",

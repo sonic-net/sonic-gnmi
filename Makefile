@@ -87,6 +87,11 @@ $(GO_DEPS): go.mod $(PATCHES) swsscommon_wrap $(GNOI_YANG)
 	@if [ -d $(MGMT_COMMON_DIR) ]; then \
 	   $(GO) mod edit -replace github.com/Azure/sonic-mgmt-common=$(MGMT_COMMON_DIR); \
 	 fi
+	@# sonic-mgmt-common's ygot.patch and goyang.patch, like MODULE.bazel's openconfig_ygot and
+	@# openconfig_goyang, target these versions. Pinned here, not in go.mod, because a go.mod
+	@# replace makes Gazelle bypass those bazel_deps.
+	$(GO) mod edit -replace github.com/openconfig/ygot=github.com/openconfig/ygot@v0.7.1 \
+		-replace github.com/openconfig/goyang=github.com/openconfig/goyang@v0.0.0-20200309174518-a00bece872fc
 	@GO_MOD_VER=$$(sed -n 's/^go //p' go.mod) && \
 	 GO_CUR_VER=$$($(GO) env GOVERSION | sed 's/go//') && \
 	 if printf '%s\n' "$$GO_MOD_VER" "$$GO_CUR_VER" | sort -V | head -1 | grep -qx "$$GO_MOD_VER"; then \
@@ -282,6 +287,7 @@ $(ENVFILE):
 	tools/test/env.sh | grep -v DB_CONFIG_PATH | tee $@
 
 check_gotest: $(DBCONFG) $(ENVFILE) $(GOCOV) $(GOCOV_XML)
+	$(SUDO_GO) CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" $(GO) test -race $(TEST_FLAGS) -coverprofile=coverage-redisopts.txt -covermode=atomic -mod=vendor -v github.com/sonic-net/sonic-gnmi/internal/redisopts github.com/sonic-net/sonic-gnmi/internal/adaptors/redisconn
 	$(SUDO_GO) CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" $(GO) test -race $(TEST_FLAGS) -coverprofile=coverage-telemetry.txt -covermode=atomic -mod=vendor -v github.com/sonic-net/sonic-gnmi/cmd/telemetry
 	$(SUDO_GO) CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" $(GO) test -race $(TEST_FLAGS) -coverprofile=coverage-config.txt -covermode=atomic -v github.com/sonic-net/sonic-gnmi/sonic_db_config github.com/sonic-net/sonic-gnmi/internal/adaptors/dbconfig
 	$(SUDO_GO) CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" $(TESTENV) $(GO) test -race -timeout 40m $(TEST_FLAGS) -coverprofile=coverage-gnmi.txt -covermode=atomic -mod=vendor $(BLD_FLAGS) -v github.com/sonic-net/sonic-gnmi/gnmi_server -coverpkg ../...
@@ -306,6 +312,8 @@ endif
 
 # Integration test packages - basic ones (no special environment needed)
 INTEGRATION_BASIC_PKGS := \
+	github.com/sonic-net/sonic-gnmi/internal/redisopts \
+	github.com/sonic-net/sonic-gnmi/internal/adaptors/redisconn \
 	github.com/sonic-net/sonic-gnmi/sonic_db_config \
 	github.com/sonic-net/sonic-gnmi/internal/adaptors/dbconfig \
 	github.com/sonic-net/sonic-gnmi/sonic_service_client \

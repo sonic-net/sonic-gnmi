@@ -13,6 +13,9 @@ go_library(
     deps = ["@sonic_swss_common//goext:swsscommon"],
 )
 
+# The SWSS provider test needs the native SONiC runtime.
+# gazelle:map_kind go_test native_go_test //tools/bazel:native_test.bzl
+
 native_go_test(
     name = "dbconfig_test",
     srcs = ["dbconfig_test.go"],

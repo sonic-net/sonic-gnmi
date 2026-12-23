@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"os/user"
@@ -13,6 +18,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,13 +35,17 @@ import (
 	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
 func setupNoTLSAuthTest(t *testing.T, extraArgs ...string) (*TelemetryConfig, *gnmi.Config, error) {
+	t.Helper()
+	return setupAuthenticationTest(t, append([]string{"-noTLS"}, extraArgs...)...)
+}
+
+func setupAuthenticationTest(t *testing.T, extraArgs ...string) (*TelemetryConfig, *gnmi.Config, error) {
 	t.Helper()
 	originalArgs := os.Args
 	originalRefresh := gnmi.JwtRefreshInt
@@ -48,9 +58,31 @@ func setupNoTLSAuthTest(t *testing.T, extraArgs ...string) (*TelemetryConfig, *g
 		gnmi.SetCrlExpireDuration(originalCRL)
 	})
 	os.Args = append([]string{"test", "-port", "8080", "-unix_socket", "",
-		"-noTLS", "-bind_address", "127.0.0.1", "-gnmi_translib_write=false",
+		"-bind_address", "127.0.0.1", "-gnmi_translib_write=false",
 		"-gnmi_native_write=false"}, extraArgs...)
 	return setupFlags(flag.NewFlagSet(t.Name(), flag.ContinueOnError))
+}
+
+// newFastTestCert returns a throwaway self-signed ECDSA certificate that is cheap
+// to generate even under -race, unlike the 4096-bit RSA key from testcert.NewCert.
+func newFastTestCert(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now(),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func TestNoTLSAuthenticationConfiguration(t *testing.T) {
@@ -75,8 +107,14 @@ func TestNoTLSAuthenticationConfiguration(t *testing.T) {
 		{"UDS only negative port", []string{"-port", "-1", "-unix_socket", "/tmp/test.sock", "-client_auth", "cert"}, gnmi.AuthTypes{"cert": true}, false},
 		{"dual listener certificate only", []string{"-unix_socket", "/tmp/test.sock", "-client_auth", "cert"}, gnmi.AuthTypes{"cert": true}, false},
 		{"TLS certificate", []string{"-noTLS=false", "-insecure", "-ca_crt", "unused.pem", "-client_auth", "cert"}, gnmi.AuthTypes{"cert": true}, false},
-		{"TLS without CA unchanged", []string{"-noTLS=false", "-insecure", "-client_auth", "cert"}, gnmi.AuthTypes{}, false},
+		{"TLS without CA rejected", []string{"-noTLS=false", "-insecure", "-client_auth", "cert"}, nil, true},
+		{"TLS without CA optional client certificate rejected", []string{"-noTLS=false", "-insecure", "-allow_no_client_auth", "-client_auth", "cert"}, nil, true},
+		{"TLS certificate-only write mode without CA rejected", []string{"-noTLS=false", "-insecure", "-gnmi_native_write=true", "-client_auth", "cert"}, nil, true},
 		{"TLS mixed without CA", []string{"-noTLS=false", "-insecure", "-client_auth", "cert,password"}, gnmi.AuthTypes{"password": true}, false},
+		{"TLS certificate and jwt without CA", []string{"-noTLS=false", "-insecure", "-client_auth", "cert,jwt"}, gnmi.AuthTypes{"jwt": true}, false},
+		{"TLS all modes without CA", []string{"-noTLS=false", "-insecure", "-client_auth", "cert,password,jwt"}, gnmi.AuthTypes{"password": true, "jwt": true}, false},
+		{"TLS mixed with CA", []string{"-noTLS=false", "-insecure", "-ca_crt", "unused.pem", "-client_auth", "cert,password,jwt"}, gnmi.AuthTypes{"cert": true, "password": true, "jwt": true}, false},
+		{"TLS explicit none without CA", []string{"-noTLS=false", "-insecure", "-client_auth", "none"}, gnmi.AuthTypes{}, false},
 		{"invalid authentication mode", []string{"-client_auth", "invalid"}, nil, true},
 		{"malformed boolean", []string{"-noTLS=invalid"}, nil, true},
 	}
@@ -104,8 +142,42 @@ func TestNoTLSAuthenticationConfiguration(t *testing.T) {
 	}
 }
 
+func TestTLSAuthenticationListenerConfiguration(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		port string
+		uds  bool
+		err  bool
+	}{
+		{"UDS only zero port", "0", true, false},
+		{"UDS only negative port", "-1", true, false},
+		{"TCP only", "8080", false, true},
+		{"TCP and UDS", "8080", true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"-port", tt.port, "-insecure", "-client_auth", "cert"}
+			if tt.uds {
+				args = append(args, "-unix_socket", filepath.Join(t.TempDir(), "gnmi.sock"))
+			}
+			telemetryCfg, cfg, err := setupAuthenticationTest(t, args...)
+			if tt.err {
+				if err == nil || !strings.Contains(err.Error(), "ca_crt") || telemetryCfg != nil || cfg != nil {
+					t.Fatalf("TCP certificate-only configuration without CA returned (%v, %v, %v), want ca_crt error", telemetryCfg, cfg, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.UserAuth.Any() {
+				t.Fatalf("UDS-only authentication = %v, want existing empty-CA behavior", cfg.UserAuth)
+			}
+		})
+	}
+}
+
 func TestNoTLSFileRPCAuthentication(t *testing.T) {
-	for _, mode := range []string{"cert", "password", "jwt", "cert,password", "cert,jwt", "native-default", "none", "tls-no-ca", "uds-only"} {
+	for _, mode := range []string{"cert", "password", "jwt", "cert,password", "cert,jwt", "native-default", "none", "tls-no-ca", "uds-only", "uds-only-default-tls"} {
 		t.Run(mode, func(t *testing.T) {
 			if os.Getenv("SONIC_GNMI_NOTLS_RPC_TEST") != mode {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -125,21 +197,34 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 			}
 			extraArgs := []string{"-client_auth", mode}
 			socket := filepath.Join(t.TempDir(), "gnmi.sock")
+			udsOnly := mode == "uds-only" || mode == "uds-only-default-tls"
 			switch mode {
 			case "native-default":
 				extraArgs = []string{"-gnmi_native_write=true"}
 			case "tls-no-ca":
 				extraArgs = []string{"-noTLS=false", "-insecure", "-allow_no_client_auth", "-client_auth", "cert"}
-			case "uds-only":
+			case "uds-only", "uds-only-default-tls":
 				extraArgs = []string{"-port", "0", "-unix_socket", socket, "-client_auth", "cert"}
+				if mode == "uds-only-default-tls" {
+					extraArgs = append(extraArgs, "-insecure")
+				}
 			}
-			telemetryCfg, cfg, err := setupNoTLSAuthTest(t, extraArgs...)
+			if mode != "uds-only-default-tls" {
+				extraArgs = append([]string{"-noTLS"}, extraArgs...)
+			}
+			telemetryCfg, cfg, err := setupAuthenticationTest(t, extraArgs...)
+			if mode == "tls-no-ca" {
+				if err == nil || !strings.Contains(err.Error(), "ca_crt") || telemetryCfg != nil || cfg != nil {
+					t.Fatalf("TLS certificate-only configuration without CA returned (%v, %v, %v), want ca_crt error", telemetryCfg, cfg, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			cfg.EnableTranslibWrite = mode != "native-default"
 			cfg.EnableNativeWrite = true
-			if mode != "uds-only" {
+			if !udsOnly {
 				cfg.Port = 0 // Let the real server allocate an isolated TCP port.
 			}
 
@@ -147,15 +232,14 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 				return &interceptors.ServerChain{}, nil
 			})
 			t.Cleanup(patches.Reset)
-			if mode == "tls-no-ca" {
-				certificate, err := testcert.NewCert()
-				if err != nil {
-					t.Fatal(err)
-				}
-				patches.ApplyFunc(testcert.NewCert, func() (tls.Certificate, error) {
-					return certificate, nil
-				})
-			}
+			// -insecure generates a 4096-bit RSA key, which can outlast the listener wait
+			// below under -race and coverage on a loaded CI agent.
+			var certGenerated atomic.Bool
+			fastCert := newFastTestCert(t)
+			patches.ApplyFunc(testcert.NewCert, func() (tls.Certificate, error) {
+				certGenerated.Store(true)
+				return fastCert, nil
+			})
 			db := miniredis.RunT(t)
 			var dbClients []*redis.Client
 			var dbMu sync.Mutex
@@ -199,7 +283,7 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 			ready := make(chan string, 1)
 			patches.ApplyMethod(reflect.TypeOf(&gnmi.Server{}), "Address", func(*gnmi.Server) string {
 				address := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
-				if mode == "uds-only" {
+				if udsOnly {
 					address = "unix:" + socket
 				}
 				select {
@@ -229,14 +313,13 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("server did not create a listener")
 			}
+			if mode == "uds-only-default-tls" && !certGenerated.Load() {
+				t.Fatal("default TLS server did not generate its -insecure certificate")
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			transportCredentials := credentials.TransportCredentials(insecure.NewCredentials())
-			if mode == "tls-no-ca" {
-				transportCredentials = credentials.NewTLS(&tls.Config{InsecureSkipVerify: true})
-			}
 			conn, err := grpc.DialContext(ctx, address, grpc.WithBlock(),
-				grpc.WithTransportCredentials(transportCredentials))
+				grpc.WithTransportCredentials(insecure.NewCredentials()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -266,11 +349,11 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 				}
 				return
 			}
-			if mode == "uds-only" {
+			if udsOnly {
 				check(ctx, codes.InvalidArgument)
 				return
 			}
-			if mode == "none" || mode == "tls-no-ca" {
+			if mode == "none" {
 				check(ctx, codes.Unauthenticated)
 				return
 			}

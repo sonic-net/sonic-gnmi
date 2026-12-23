@@ -76,8 +76,12 @@ The Bazel workspace imports `go.mod` and keeps fsnotify at Make’s v1.4.9, whic
 
 ## Validation and maintenance
 
-The existing Go tests keep their source assertions and Make's race-detector
-selection. A test-only transition disables inlining for the gomonkey graph;
+Most Go unit tests under `internal/` and `pkg/` use plain rules_go `go_test`.
+Targets that link the native SWSS runtime use `native_go_test`. Its loader
+uses the declared Trixie libraries, including `libsodium.so.23`.
+
+Native Go tests keep their source assertions and Make's
+race-detector selection. A test-only transition disables inlining for the gomonkey graph;
 its declared external linker uses native Go's non-PIE test executable mode so
 the race detector retains its shadow-memory address range. Production
 executables keep their normal optimized graph. Original suites that share

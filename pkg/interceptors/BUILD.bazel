@@ -5,6 +5,7 @@ load("//tools/bazel:source_files.bzl", "source_files")
 go_library(
     name = "interceptors",
     srcs = [
+        "forward_auth.go",
         "interceptor.go",
         "rpc_completion_log.go",
         "setup.go",
@@ -25,17 +26,25 @@ go_library(
     ],
 )
 
+# gazelle:map_kind go_test native_go_test //tools/bazel:native_test.bzl
+
 native_go_test(
     name = "interceptors_test",
     srcs = [
+        "forward_auth_test.go",
         "interceptor_test.go",
         "rpc_completion_log_test.go",
         "setup_test.go",
     ],
     embed = [":interceptors"],
     deps = [
+        "//pkg/interceptors/dpuproxy",
+        "@com_github_agiledragon_gomonkey_v2//:gomonkey",
         "@com_github_openconfig_gnmi//proto/gnmi",
+        "@com_github_openconfig_gnoi//file",
+        "@com_github_openconfig_gnoi//system",
         "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//authz",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//credentials",
         "@org_golang_google_grpc//credentials/insecure",

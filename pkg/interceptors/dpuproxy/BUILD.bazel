@@ -28,6 +28,8 @@ go_library(
     ],
 )
 
+# gazelle:map_kind go_test native_go_test //tools/bazel:native_test.bzl
+
 native_go_test(
     name = "dpuproxy_test",
     srcs = [

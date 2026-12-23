@@ -72,7 +72,12 @@ System telemetry in SONiC supports both dial-in mode and dial-out mode. The DB c
 # Get and Set audit records
 
 One outer gRPC completion interceptor emits one version 2 `RPC_COMPLETION`
-record for each allowed RPC. The unified record contains `v`, `type`, `method`, `peer_type`,
+record for each RPC admitted by the logging rate policy, including authorization
+denials. Execution order is completion logger, global Authz policy (when enabled),
+dedicated DPU forward authorization, DPU proxy, then the local handler if not forwarded.
+`ServerChain.GetServerOptions` reserves gRPC's single unary/stream interceptor
+slots for logging; additional interceptors must use the chained options.
+The unified record contains `v`, `type`, `method`, `peer_type`,
 `peer`, `principal`, `auth_type`, `path`, `code`, `duration_ms`, and
 `suppressed`. `principal`, `auth_type`, and `path` use empty defaults.
 
@@ -100,6 +105,62 @@ map and `RPC_COMPLETION_SUMMARY` path as other RPCs, with 60 records/hour and bu
 60 instead of PR #723's default one record per 10 seconds. A suppressed Get
 does not reach the glog sink; its common summary reports method, code, and
 suppressed count.
+
+## Server configuration file
+
+At startup the server reads `/etc/sonic/gnmi.yaml` if it exists. On SONiC the
+`gnmi` container mounts the host `/etc/sonic` directory read-only, so the file
+is written on the host. A missing file leaves every setting at its default:
+
+```yaml
+version: 1
+write_deny_cidrs:
+  - 192.0.2.0/24
+  - 2001:db8::/32
+```
+
+`version` is required and must be `1`; it changes only for incompatible format
+changes. Unknown top-level keys are logged as warnings and ignored, so a file
+written for a newer release still loads. Malformed YAML, an unsupported
+version, or an invalid value prevents startup.
+
+The file is read once at startup; restart telemetry to apply changes. Use
+`--config_file` to read a different path, for example one generated at startup
+into a writable directory. A missing file at an explicitly passed path prevents
+startup, and `--config_file=` disables the file.
+
+## Denying gNMI and gNOI writes by source IP
+
+List IPv4 or IPv6 CIDRs under `write_deny_cidrs` in the server configuration
+file. Matching TCP peers receive `PermissionDenied` for:
+
+- every gNMI Set request (update, replace, and delete), including native and
+  translib writes and authentication bypass paths;
+- every gNOI, gNSI, and SONiC gNOI RPC that requires write access, the same
+  RPCs that a read-only role cannot call. Examples are System Reboot,
+  CancelReboot, KillProcess, and SetPackage; File Put and Remove; OS Install
+  and Activate; Containerz Deploy; Factory Reset; Certz, Authz, Pathz, and
+  Credentialz Rotate; and the SONiC image, config, and neighbor operations.
+  This includes requests forwarded to a DPU.
+
+Get, Subscribe, Capabilities, and read-only gNOI RPCs such as System Time, OS
+Verify, File Get and Stat, and Healthz Get are unchanged. A few non-mutating
+RPCs already require write access, such as System RebootStatus and SONiC JWT
+Refresh, so they are denied as well; SONiC JWT Authenticate still issues tokens.
+The check runs before authentication, so valid credentials or a read-write role
+do not override it. Existing authentication and authorization requirements
+still apply to sources outside the denylist. Unix domain socket requests are
+unaffected.
+
+An omitted or empty list disables the denylist. Each entry must be a CIDR;
+malformed entries prevent startup. Use `/32` for a single IPv4 address or
+`/128` for a single IPv6 address. IPv4-mapped IPv6 peers also match IPv4 CIDRs.
+
+The policy uses the transport peer address, not client-supplied metadata or
+forwarded headers. Behind a proxy or NAT, it sees the proxy or translated source
+address. When enabled, missing or unsupported peer addresses are denied for
+write RPCs. Embedded servers can supply the parsed policy through
+`Config.WriteDenylist`.
 
 # gRPC operations for system telemetry in SONiC
 As mentioned at the beginning, SONiC gRPC data telemetry is largely based on gNMI protocol,  the GetRquest/GetResponse and SubscribeRequest/SubscribeResponse RPC have been implemented. Since SONiC doesn't have complete YANG data model yet, the DB, TABLE, KEY and Field path hierarchy is used as path to uniquely identify the configuration/state and counter data.
@@ -140,6 +201,20 @@ Usage of ./telemetry:
 ```
 root@ASW:~# ./telemetry --port 8080 --server_crt /etc/tls/publickey.cer --server_key /etc/tls/private.key --allow_no_client_auth --logtostderr
 ```
+
+### TLS certificate authentication without a client CA
+
+With a TCP listener and TLS enabled, `--client_auth cert` requires `--ca_crt`.
+If the CA path is empty and neither password nor JWT authentication is explicitly
+selected, startup fails before creating a listener, including with
+`--allow_no_client_auth` or an additional UDS listener. Configure a client CA or
+select an alternative authentication mode. UDS-only startup (`--port` at or below
+zero with `--unix_socket` set) retains its existing behavior, even without `--noTLS`.
+
+Mixed modes such as `cert,password`, `cert,jwt`, and `cert,password,jwt`
+retain their selected password/JWT alternatives when `--ca_crt` is empty;
+only certificate authentication is disabled. No fallback mode is added
+implicitly. Deliberate `--client_auth none` remains unchanged.
 
 ### Application authentication on local listeners
 
@@ -186,8 +261,26 @@ unauthenticated for RPCs that permit it; noTLS does not implicitly select it.
 UDS File.Stat and File.Get continue to rely on socket directory and socket
 permissions instead of application credentials.
 
-This startup change does not add authentication or authorization to directly
-forwarded DPU RPCs; DPU proxy behavior is unchanged.
+### Direct DPU forwarding authorization
+
+Directly forwarded gNOI RPCs authenticate and authorize before DPU resolution,
+connection probes, or backend calls. TCP forwarding requires application
+authentication even with `--client_auth none`. Time and OS.Verify require
+`gnoi_readonly` or `gnoi_readwrite`; OS.Activate, File.Put, and System.SetPackage
+require `gnoi_readwrite`. Missing roles and `gnoi_noaccess` are denied.
+The configured global Authz policy also runs before forwarding.
+
+UDS forwarding retains filesystem-permission authorization. Locally handled
+and non-DPU RPCs retain their existing handler authorization. This does not
+change backend TLS trust or relay client credentials to the DPU.
+
+`interceptors.NewServerChain(gnmi.NewDPUForwardAuthorizer(cfg))` installs forward
+authorization before routing. The dedicated `DPUForwardAuth` interceptor consults
+`dpuproxy.LookupForwardableMethod`, sharing the router's registry and write-access
+classification. Only DPU-targeted `ForwardToDPU` methods are checked; a missing
+callback fails closed. Unknown DPU methods are still rejected by the router.
+The proxy only routes requests: do not install a raw `dpuproxy.NewDPUProxy`
+as a serving chain without the preceding forward authorization stage.
 
 ## GetRequest/GetResponse
 The [gnmi_get](https://github.com/jipanyang/gnxi/tree/master/gnmi_get) tool may be used.
@@ -736,7 +829,19 @@ notification: <
 ```
 
 # Authentication
-To be implemented, may support integration with SONiC TACACS. User will be authenticated on per RPC basis.
+
+With `--client_auth cert` and `--config_table_name GNMI_CLIENT_CERT` on a TLS
+listener, the server looks up the verified client certificate's Common Name (CN)
+in `CONFIG_DB` under `GNMI_CLIENT_CERT|<CN>`. The `role@` field lists the roles
+assigned to that identity.
+
+An unmapped CN fails authentication with `UNAUTHENTICATED` (16). If the identity
+is mapped but its roles deny the operation, the RPC returns `PERMISSION_DENIED`
+(7). Neither error returns response data.
+
+A client with a mapped certificate can call `Capabilities` unless its roles
+include `gnmi_noaccess`. Neither `gnmi_readonly` nor `gnmi_readwrite` is
+required. For example, `gnmi_config_db_readonly` alone is sufficient.
 
 # Encryption
 TLS encryption is supported with gRPC communication.
