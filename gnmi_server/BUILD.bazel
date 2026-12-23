@@ -156,6 +156,7 @@ native_go_test(
         "server_test.go",
         "set_bypass_authz_test.go",
         "stream_auth_test.go",
+        "subscribe_empty_origin_test.go",
         "system_health_cli_test.go",
         "transl_sub_test.go",
         "virtual_db_test.go",

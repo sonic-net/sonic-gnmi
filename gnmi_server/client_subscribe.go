@@ -129,6 +129,21 @@ func (c *Client) populateDbPathSubscrition(sublist *gnmipb.SubscriptionList) ([]
 	return paths, nil
 }
 
+func subscribeOrigin(prefix *gnmipb.Path, paths []*gnmipb.Path) (string, error) {
+	origin := normalizeOrigin(prefix.GetOrigin())
+	pathOrigin, err := parseOrigin(paths, normalizeOrigin)
+	if err != nil {
+		return "", err
+	}
+	if origin == "" {
+		return pathOrigin, nil
+	}
+	if pathOrigin != "" && pathOrigin != origin {
+		return "", status.Error(codes.InvalidArgument, "Origin conflict between prefix and paths")
+	}
+	return origin, nil
+}
+
 // Run starts the subscribe client. The first message received must be a
 // SubscriptionList. Once the client is started, it will run until the stream
 // is closed or the schedule completes. For Poll queries the Run will block
@@ -168,7 +183,6 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 	}
 
 	prefix := c.subscribe.GetPrefix()
-	origin := normalizeOrigin(prefix.GetOrigin())
 	target := prefix.GetTarget()
 
 	paths, err := c.populateDbPathSubscrition(c.subscribe)
@@ -176,12 +190,9 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 		return grpc.Errorf(codes.NotFound, "Invalid subscription path: %v %q", err, query)
 	}
 
-	if o, err := ParseOrigin(paths); err != nil {
-		return err // origin conflict within paths
-	} else if len(origin) == 0 {
-		origin = o // Use origin from paths if not given in prefix
-	} else if len(o) != 0 && o != origin {
-		return status.Error(codes.InvalidArgument, "Origin conflict between prefix and paths")
+	origin, err := subscribeOrigin(prefix, paths)
+	if err != nil {
+		return err
 	}
 
 	if connectionKey, valid = connectionManager.Add(c.addr, query.String()); !valid {
