@@ -43,6 +43,9 @@ type TranslClient struct {
 	channel  chan struct{}
 	q        *queue.PriorityQueue
 	superSub *superSubscription
+	// superSubMu guards superSub, which is set by StreamRun while
+	// ON_CHANGE response goroutines may already be reading it.
+	superSubMu sync.RWMutex
 
 	synced     sync.WaitGroup  // Control when to send gNMI sync_response
 	w          *sync.WaitGroup // wait for all sub go routines to finish
