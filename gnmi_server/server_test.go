@@ -4809,64 +4809,151 @@ func TestGNOI(t *testing.T) {
 		}
 	})
 
-	t.Run("OSActivateSuccess", func(t *testing.T) {
-		mockClient := &ssc.DbusClient{}
-		input_image := "next_image"
-		mock := gomonkey.ApplyMethod(reflect.TypeOf(mockClient), "ActivateImage", func(_ *ssc.DbusClient, image string) error {
-			if image != input_image {
-				return fmt.Errorf("invalid image")
+	activateImage := func(t *testing.T, resp *gnoi_os_pb.ActivateResponse) func() {
+		original := handleOSActivate
+		handleOSActivate = func(_ context.Context, req *gnoi_os_pb.ActivateRequest) (*gnoi_os_pb.ActivateResponse, error) {
+			if req.GetVersion() == "" {
+				t.Errorf("Activate called without a version")
 			}
-			return nil
+			return resp, nil
+		}
+		return func() { handleOSActivate = original }
+	}
+	activateOK := &gnoi_os_pb.ActivateResponse{
+		Response: &gnoi_os_pb.ActivateResponse_ActivateOk{ActivateOk: &gnoi_os_pb.ActivateOK{}},
+	}
+
+	runningImage := func(version string) func() {
+		original := handleOSVerify
+		handleOSVerify = func(context.Context, *gnoi_os_pb.VerifyRequest) (*gnoi_os_pb.VerifyResponse, error) {
+			return &gnoi_os_pb.VerifyResponse{Version: version}, nil
+		}
+		return func() { handleOSVerify = original }
+	}
+
+	t.Run("OSActivateSuccess", func(t *testing.T) {
+		defer activateImage(t, activateOK)()
+		rebootMock := gomonkey.ApplyMethod(reflect.TypeOf(&Server{}), "Reboot", func(_ *Server, _ context.Context, _ *gnoi_system_pb.RebootRequest) (*gnoi_system_pb.RebootResponse, error) {
+			t.Errorf("Reboot should not be called when no_reboot is set")
+			return &gnoi_system_pb.RebootResponse{}, nil
 		})
-		defer mock.Reset()
+		defer rebootMock.Reset()
 
-		// Prepare context and request
-		ctx := context.Background()
-		req := &gnoi_os_pb.ActivateRequest{Version: input_image}
 		osc := gnoi_os_pb.NewOSClient(conn)
-
-		resp, err := osc.Activate(ctx, req)
+		resp, err := osc.Activate(context.Background(), &gnoi_os_pb.ActivateRequest{Version: "next_image", NoReboot: true})
 		if err != nil {
 			t.Fatalf("OS Activate failed: %v", err)
 		}
-		// Validate the response
-		if resp == nil {
-			t.Fatalf("Expected a non-nil response")
+		if resp.GetActivateOk() == nil {
+			t.Fatalf("Expected ActivateOk but got: %v", resp)
+		}
+	})
+
+	t.Run("OSActivateReboots", func(t *testing.T) {
+		defer activateImage(t, activateOK)()
+		defer runningImage("current_image")()
+		var rebootReq *gnoi_system_pb.RebootRequest
+		rebootMock := gomonkey.ApplyMethod(reflect.TypeOf(&Server{}), "Reboot", func(_ *Server, _ context.Context, req *gnoi_system_pb.RebootRequest) (*gnoi_system_pb.RebootResponse, error) {
+			rebootReq = req
+			return &gnoi_system_pb.RebootResponse{}, nil
+		})
+		defer rebootMock.Reset()
+
+		osc := gnoi_os_pb.NewOSClient(conn)
+		resp, err := osc.Activate(context.Background(), &gnoi_os_pb.ActivateRequest{Version: "next_image"})
+		if err != nil {
+			t.Fatalf("OS Activate failed: %v", err)
+		}
+		if resp.GetActivateOk() == nil {
+			t.Fatalf("Expected ActivateOk but got: %v", resp)
+		}
+		if rebootReq == nil {
+			t.Fatalf("Expected Activate to reboot when no_reboot is not set")
+		}
+		if rebootReq.GetMethod() != gnoi_system_pb.RebootMethod_COLD {
+			t.Errorf("Expected COLD reboot but got %v", rebootReq.GetMethod())
+		}
+	})
+
+	t.Run("OSActivateRunningImage", func(t *testing.T) {
+		defer activateImage(t, activateOK)()
+		defer runningImage("current_image")()
+		rebootMock := gomonkey.ApplyMethod(reflect.TypeOf(&Server{}), "Reboot", func(_ *Server, _ context.Context, _ *gnoi_system_pb.RebootRequest) (*gnoi_system_pb.RebootResponse, error) {
+			t.Errorf("Reboot should not be called when the image is already running")
+			return &gnoi_system_pb.RebootResponse{}, nil
+		})
+		defer rebootMock.Reset()
+
+		osc := gnoi_os_pb.NewOSClient(conn)
+		resp, err := osc.Activate(context.Background(), &gnoi_os_pb.ActivateRequest{Version: "current_image"})
+		if err != nil {
+			t.Fatalf("OS Activate failed: %v", err)
+		}
+		if resp.GetActivateOk() == nil {
+			t.Fatalf("Expected ActivateOk but got: %v", resp)
+		}
+	})
+
+	t.Run("OSActivateRebootFails", func(t *testing.T) {
+		defer activateImage(t, activateOK)()
+		defer runningImage("current_image")()
+		rebootMock := gomonkey.ApplyMethod(reflect.TypeOf(&Server{}), "Reboot", func(_ *Server, _ context.Context, _ *gnoi_system_pb.RebootRequest) (*gnoi_system_pb.RebootResponse, error) {
+			return nil, status.Errorf(codes.Internal, "Response Notification timeout from Reboot Backend!")
+		})
+		defer rebootMock.Reset()
+
+		osc := gnoi_os_pb.NewOSClient(conn)
+		resp, err := osc.Activate(context.Background(), &gnoi_os_pb.ActivateRequest{Version: "next_image"})
+		if err != nil {
+			t.Fatalf("Expected no error but got: %v", err)
+		}
+		if resp.GetActivateError() == nil {
+			t.Fatalf("Expected ActivateError in response but got: %v", resp)
+		}
+		if resp.GetActivateError().GetType() != gnoi_os_pb.ActivateError_UNSPECIFIED {
+			t.Errorf("Expected error type UNSPECIFIED but got %v", resp.GetActivateError().GetType())
+		}
+		if !strings.Contains(resp.GetActivateError().GetDetail(), "reboot failed") {
+			t.Errorf("Expected detail to mention the reboot failure but got %q", resp.GetActivateError().GetDetail())
 		}
 	})
 
 	t.Run("OSActivateNonExistentVersion", func(t *testing.T) {
-		mockClient := &ssc.DbusClient{}
-		expectedError := fmt.Errorf("Error: Image does not exist")
-
-		mock := gomonkey.ApplyMethod(reflect.TypeOf(mockClient), "ActivateImage", func(_ *ssc.DbusClient, image string) error {
-			return expectedError
+		defer activateImage(t, &gnoi_os_pb.ActivateResponse{
+			Response: &gnoi_os_pb.ActivateResponse_ActivateError{
+				ActivateError: &gnoi_os_pb.ActivateError{
+					Type:   gnoi_os_pb.ActivateError_NON_EXISTENT_VERSION,
+					Detail: `image "non_existent_version" is not installed`,
+				},
+			},
+		})()
+		rebootMock := gomonkey.ApplyMethod(reflect.TypeOf(&Server{}), "Reboot", func(_ *Server, _ context.Context, _ *gnoi_system_pb.RebootRequest) (*gnoi_system_pb.RebootResponse, error) {
+			t.Errorf("Reboot should not be called when activation fails")
+			return &gnoi_system_pb.RebootResponse{}, nil
 		})
-		defer mock.Reset()
+		defer rebootMock.Reset()
 
-		// Prepare context and request
-		ctx := context.Background()
-		req := &gnoi_os_pb.ActivateRequest{Version: "non_existent_version"}
 		osc := gnoi_os_pb.NewOSClient(conn)
-
-		resp, err := osc.Activate(ctx, req)
+		resp, err := osc.Activate(context.Background(), &gnoi_os_pb.ActivateRequest{Version: "non_existent_version"})
 		if err != nil {
 			t.Fatalf("Expected no error but got: %v", err)
 		}
-		if resp == nil {
-			t.Fatalf("Expected non-nil response but got nil")
-		}
-
-		if resp.GetActivateError() == nil {
-			t.Fatalf("Expected ActivateError in response but got none")
-		}
-
 		if resp.GetActivateError().GetType() != gnoi_os_pb.ActivateError_NON_EXISTENT_VERSION {
-			t.Errorf("Expected error type '%v' but got '%v'", gnoi_os_pb.ActivateError_NON_EXISTENT_VERSION, resp.GetActivateError().GetType())
+			t.Errorf("Expected error type '%v' but got: %v", gnoi_os_pb.ActivateError_NON_EXISTENT_VERSION, resp)
 		}
+	})
 
-		if !strings.Contains(resp.GetActivateError().GetDetail(), expectedError.Error()) {
-			t.Errorf("Expected error detail to contain '%v' but got '%v'", expectedError, resp.GetActivateError().GetDetail())
+	t.Run("OSActivateRequestCanceled", func(t *testing.T) {
+		original := handleOSActivate
+		handleOSActivate = func(context.Context, *gnoi_os_pb.ActivateRequest) (*gnoi_os_pb.ActivateResponse, error) {
+			return nil, status.Error(codes.DeadlineExceeded, "OS Activate request deadline exceeded")
+		}
+		defer func() { handleOSActivate = original }()
+
+		osc := gnoi_os_pb.NewOSClient(conn)
+		_, err := osc.Activate(context.Background(), &gnoi_os_pb.ActivateRequest{Version: "next_image"})
+		if status.Code(err) != codes.DeadlineExceeded {
+			t.Errorf("OS Activate error = %v, want DeadlineExceeded", err)
 		}
 	})
 

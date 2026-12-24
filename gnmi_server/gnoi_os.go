@@ -5,8 +5,8 @@ import (
 	"fmt"
 	log "github.com/golang/glog"
 	ospb "github.com/openconfig/gnoi/os"
+	syspb "github.com/openconfig/gnoi/system"
 	gnoios "github.com/sonic-net/sonic-gnmi/pkg/gnoi/os"
-	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	json "google.golang.org/protobuf/encoding/protojson"
@@ -21,6 +21,7 @@ var (
 	sem                sync.Mutex
 	totalBytesReceived = make(map[string]uint64)
 	handleOSVerify     = gnoios.HandleVerify
+	handleOSActivate   = gnoios.HandleActivate
 )
 
 func (srv *OSServer) processTransferReq(req *ospb.InstallRequest) *ospb.InstallResponse {
@@ -408,43 +409,51 @@ func (srv *OSServer) Activate(ctx context.Context, req *ospb.ActivateRequest) (*
 	image := req.GetVersion()
 	log.Infof("Requested to activate image %s", image)
 
-	dbus, err := ssc.NewDbusClient()
-	if err != nil {
-		log.Errorf("Failed to create dbus client: %v", err)
-		return nil, err
-	}
-	defer dbus.Close()
-
-	var resp ospb.ActivateResponse
-	err = dbus.ActivateImage(image)
+	resp, err := handleOSActivate(ctx, req)
 	if err != nil {
 		log.Errorf("Failed to activate image %s: %v", image, err)
-		image_not_exists := os.IsNotExist(err) ||
-			(strings.Contains(strings.ToLower(err.Error()), "not") &&
-				strings.Contains(strings.ToLower(err.Error()), "exist"))
-		if image_not_exists {
-			// Image does not exist.
-			resp.Response = &ospb.ActivateResponse_ActivateError{
-				ActivateError: &ospb.ActivateError{
-					Type:   ospb.ActivateError_NON_EXISTENT_VERSION,
-					Detail: err.Error(),
-				},
-			}
-		} else {
-			// Other error.
-			resp.Response = &ospb.ActivateResponse_ActivateError{
-				ActivateError: &ospb.ActivateError{
-					Type:   ospb.ActivateError_UNSPECIFIED,
-					Detail: err.Error(),
-				},
-			}
-		}
-		return &resp, nil
+		return nil, err
+	}
+	if activateErr := resp.GetActivateError(); activateErr != nil {
+		log.Errorf("Failed to activate image %s: %v", image, activateErr)
+		return resp, nil
 	}
 
 	log.Infof("Successfully activated image %s", image)
-	resp.Response = &ospb.ActivateResponse_ActivateOk{}
-	return &resp, nil
+
+	if !req.GetNoReboot() && srv.isRunningImage(ctx, image) {
+		log.Infof("Image %s is already running, not rebooting", image)
+	} else if !req.GetNoReboot() {
+		log.Infof("Rebooting to boot activated image %s", image)
+		rebootReq := &syspb.RebootRequest{
+			Method:  syspb.RebootMethod_COLD,
+			Message: fmt.Sprintf("gNOI OS.Activate %s", image),
+		}
+		if _, err := srv.Reboot(ctx, rebootReq); err != nil {
+			log.Errorf("Failed to reboot after activating image %s: %v", image, err)
+			return &ospb.ActivateResponse{
+				Response: &ospb.ActivateResponse_ActivateError{
+					ActivateError: &ospb.ActivateError{
+						Type:   ospb.ActivateError_UNSPECIFIED,
+						Detail: fmt.Sprintf("Image %s activated but reboot failed: %v", image, err),
+					},
+				},
+			}, nil
+		}
+	}
+
+	return resp, nil
+}
+
+// isRunningImage reports whether image is the running OS. If the running
+// image cannot be read it reports false, so Activate still reboots.
+func (srv *OSServer) isRunningImage(ctx context.Context, image string) bool {
+	current, err := handleOSVerify(ctx, &ospb.VerifyRequest{})
+	if err != nil {
+		log.Warningf("Unable to read the running image: %v", err)
+		return false
+	}
+	return current.GetVersion() == image
 }
 
 func (srv *OSServer) Verify(ctx context.Context, req *ospb.VerifyRequest) (*ospb.VerifyResponse, error) {
