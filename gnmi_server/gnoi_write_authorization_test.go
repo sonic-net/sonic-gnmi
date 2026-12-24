@@ -13,7 +13,6 @@ import (
 	filepb "github.com/openconfig/gnoi/file"
 	ospb "github.com/openconfig/gnoi/os"
 	gnoifile "github.com/sonic-net/sonic-gnmi/pkg/gnoi/file"
-	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"github.com/sonic-net/sonic-gnmi/swsscommon"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
