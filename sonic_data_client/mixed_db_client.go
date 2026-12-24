@@ -1576,7 +1576,7 @@ func (c *MixedDbClient) SetIncrementalConfig(delete []*gnmipb.Path, replace []*g
 	}
 
 	if err == nil {
-		err = sc.ConfigSave("/etc/sonic/config_db.json")
+		err = configsave.Save(context.Background())
 	}
 	return err
 }
@@ -1620,7 +1620,7 @@ func (c *MixedDbClient) ReplaceFullConfig(delete []*gnmipb.Path, replace []*gnmi
 	err = sc.ConfigReplace(string(content))
 
 	if err == nil {
-		err = sc.ConfigSave("/etc/sonic/config_db.json")
+		err = configsave.Save(context.Background())
 	}
 	return err
 }

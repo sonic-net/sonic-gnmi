@@ -24,9 +24,7 @@ type Service interface {
 	Close() error
 
 	// SONiC Host Service D-Bus API
-	ConfigReload(fileName string) error
 	ConfigReplace(fileName string) error
-	ConfigSave(fileName string) error
 	ApplyPatchYang(fileName string) error
 	ApplyPatchDb(fileName string) error
 	CreateCheckPoint(cpName string) error
@@ -161,16 +159,6 @@ func DbusApi(busName string, busPath string, intName string, timeout int, args .
 	}
 }
 
-func (c *DbusClient) ConfigReload(config string) error {
-	common_utils.IncCounter(common_utils.DBUS_CONFIG_RELOAD)
-	modName := "config"
-	busName := c.busNamePrefix + modName
-	busPath := c.busPathPrefix + modName
-	intName := c.intNamePrefix + modName + ".reload"
-	_, err := DbusApi(busName, busPath, intName, 60, config)
-	return err
-}
-
 func (c *DbusClient) ConfigReplace(config string) error {
 	common_utils.IncCounter(common_utils.DBUS_CONFIG_REPLACE)
 	modName := "gcu"
@@ -178,16 +166,6 @@ func (c *DbusClient) ConfigReplace(config string) error {
 	busPath := c.busPathPrefix + modName
 	intName := c.intNamePrefix + modName + ".replace_db"
 	_, err := DbusApi(busName, busPath, intName, 600, config)
-	return err
-}
-
-func (c *DbusClient) ConfigSave(fileName string) error {
-	common_utils.IncCounter(common_utils.DBUS_CONFIG_SAVE)
-	modName := "config"
-	busName := c.busNamePrefix + modName
-	busPath := c.busPathPrefix + modName
-	intName := c.intNamePrefix + modName + ".save"
-	_, err := DbusApi(busName, busPath, intName, 60, fileName)
 	return err
 }
 

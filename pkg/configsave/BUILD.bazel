@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//tools/bazel:source_files.bzl", "source_files")
+
+go_library(
+    name = "configsave",
+    srcs = ["configsave.go"],
+    importpath = "github.com/sonic-net/sonic-gnmi/pkg/configsave",
+    visibility = ["//visibility:public"],
+    deps = ["//pkg/exec"],
+)
+
+go_test(
+    name = "configsave_test",
+    srcs = ["configsave_test.go"],
+    embed = [":configsave"],
+    deps = ["//pkg/exec"],
+)
+
+source_files()
