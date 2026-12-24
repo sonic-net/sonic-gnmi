@@ -4,6 +4,8 @@ package configsave
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
@@ -15,12 +17,15 @@ const (
 	// The save runs as a transient host unit so that stopping the gNMI
 	// container cannot kill it mid-write. The fixed unit name also keeps a
 	// second save from starting while one is still running.
-	systemdRun    = "/usr/bin/systemd-run"
-	unitName      = "gnmi-config-save"
-	configCommand = "/usr/local/bin/config"
-	saveTimeout   = 60 * time.Second
-	genericError  = "config save failed"
-	busyError     = "config save already in progress"
+	systemdRun     = "/usr/bin/systemd-run"
+	unitName       = "gnmi-config-save"
+	journalctl     = "/usr/bin/journalctl"
+	idField        = "GNMI_CONFIG_SAVE_ID"
+	journalTimeout = 10 * time.Second
+	configCommand  = "/usr/local/bin/config"
+	saveTimeout    = 60 * time.Second
+	genericError   = "config save failed"
+	busyError      = "config save already in progress"
 )
 
 // saveLock serializes saves: the CLI rewrites the startup files in place, so
@@ -84,23 +89,54 @@ func saveLocked(ctx, deadline context.Context, run Runner) error {
 }
 
 func runSave(ctx context.Context, run Runner) error {
+	runID, err := newRunID()
+	if err != nil {
+		return errors.New(genericError)
+	}
 	opts := &exec.RunHostCommandOptions{Timeout: saveTimeout, NoKillOnTimeout: true}
-	args := []string{"--wait", "--collect", "--pipe", "--quiet", "--unit=" + unitName, configCommand, "save", "-y"}
+	args := []string{
+		"--wait", "--collect", "--quiet", "--unit=" + unitName,
+		"-p", "LogExtraFields=" + idField + "=" + runID,
+		configCommand, "save", "-y",
+	}
 	result, err := run(ctx, systemdRun, args, opts)
 	if err != nil {
 		return errors.New(genericError)
 	}
-	if result != nil && (result.Error != nil || result.ExitCode != 0) {
-		return errors.New(failureMessage(result.Stderr))
+	if result == nil || (result.Error == nil && result.ExitCode == 0) {
+		return nil
 	}
-	return nil
+	if isBusy(result.Stderr) {
+		return errors.New(busyError)
+	}
+	return errors.New(failureMessage(readJournal(ctx, run, runID)))
 }
 
-func failureMessage(stderr string) string {
-	if strings.Contains(stderr, unitName+".service") && strings.Contains(stderr, "already") {
-		return busyError
+// readJournal returns the output of this run only, found by its unique id. It
+// returns "" if the journal cannot be read.
+func readJournal(ctx context.Context, run Runner, runID string) string {
+	opts := &exec.RunHostCommandOptions{Timeout: journalTimeout}
+	result, err := run(ctx, journalctl, []string{idField + "=" + runID, "-o", "cat", "--no-pager"}, opts)
+	if err != nil || result == nil || result.ExitCode != 0 {
+		return ""
 	}
-	for _, line := range strings.Split(stderr, "\n") {
+	return result.Stdout
+}
+
+func newRunID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func isBusy(stderr string) bool {
+	return strings.Contains(stderr, unitName+".service") && strings.Contains(stderr, "already")
+}
+
+func failureMessage(output string) string {
+	for _, line := range strings.Split(output, "\n") {
 		if strings.Contains(line, "Error") {
 			return strings.TrimSpace(line)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,9 +33,10 @@ func TestSaveArgvAndTimeout(t *testing.T) {
 	if c.command != "/usr/bin/systemd-run" {
 		t.Errorf("command = %q", c.command)
 	}
-	want := []string{"--wait", "--collect", "--pipe", "--quiet", "--unit=gnmi-config-save", "/usr/local/bin/config", "save", "-y"}
-	if !reflect.DeepEqual(c.args, want) {
-		t.Errorf("args = %v, want %v", c.args, want)
+	if len(c.args) != 9 || !reflect.DeepEqual(c.args[:4], []string{"--wait", "--collect", "--quiet", "--unit=gnmi-config-save"}) ||
+		c.args[4] != "-p" || !strings.HasPrefix(c.args[5], "LogExtraFields=GNMI_CONFIG_SAVE_ID=") ||
+		!reflect.DeepEqual(c.args[6:], []string{"/usr/local/bin/config", "save", "-y"}) {
+		t.Errorf("args = %v", c.args)
 	}
 	if c.opts == nil || c.opts.Timeout != 60*time.Second || !c.opts.NoKillOnTimeout {
 		t.Errorf("opts = %+v", c.opts)
@@ -48,7 +50,7 @@ func TestSaveErrorMapping(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"first Error line", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "warn\n  Error: disk full  \nError: other\n", Stdout: "secret-out"}, nil, "Error: disk full"},
+		{"systemd-run stderr is not returned", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "warn\n  Error: disk full  \nError: other\n", Stdout: "secret-out"}, nil, genericError},
 		{"no Error line", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "/secret/path boom\n"}, nil, genericError},
 		{"nonzero exit only", &exec.CommandResult{ExitCode: 2}, nil, genericError},
 		{"unit already running", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Failed to start transient service unit: Unit gnmi-config-save.service was already loaded or has a fragment file.\n"}, nil, busyError},
@@ -199,5 +201,57 @@ func TestSaveAlreadyExpiredContextDoesNotRun(t *testing.T) {
 		if err == nil || called {
 			t.Fatalf("err = %v, called = %v", err, called)
 		}
+	}
+}
+
+// scriptedRunner answers systemd-run with unit and journalctl with journal.
+func scriptedRunner(calls *[]call, unit *exec.CommandResult, journal *exec.CommandResult, journalErr error) Runner {
+	return func(ctx context.Context, command string, args []string, opts *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		*calls = append(*calls, call{command, args, opts})
+		if command == "/usr/bin/journalctl" {
+			return journal, journalErr
+		}
+		return unit, nil
+	}
+}
+
+func TestSaveFailureReadsOnlyThisRunsJournal(t *testing.T) {
+	var calls []call
+	unit := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1")}
+	journal := &exec.CommandResult{Stdout: "progress\nError: bad json\nError: later\n"}
+	err := SaveWithRunner(context.Background(), scriptedRunner(&calls, unit, journal, nil))
+	if err == nil || err.Error() != "Error: bad json" {
+		t.Fatalf("err = %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(calls))
+	}
+	id := strings.TrimPrefix(calls[0].args[5], "LogExtraFields=GNMI_CONFIG_SAVE_ID=")
+	want := []string{"GNMI_CONFIG_SAVE_ID=" + id, "-o", "cat", "--no-pager"}
+	if id == "" || calls[1].command != "/usr/bin/journalctl" || !reflect.DeepEqual(calls[1].args, want) {
+		t.Errorf("journal call = %+v, want args %v", calls[1], want)
+	}
+	if calls[1].opts == nil || calls[1].opts.Timeout != 10*time.Second {
+		t.Errorf("journal opts = %+v", calls[1].opts)
+	}
+}
+
+func TestSaveFailureJournalFallback(t *testing.T) {
+	unit := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1")}
+	for name, tc := range map[string]struct {
+		journal *exec.CommandResult
+		err     error
+	}{
+		"read error":   {nil, errors.New("boom /secret")},
+		"nonzero exit": {&exec.CommandResult{ExitCode: 1, Stdout: "Error: x"}, nil},
+		"empty":        {&exec.CommandResult{}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls []call
+			err := SaveWithRunner(context.Background(), scriptedRunner(&calls, unit, tc.journal, tc.err))
+			if err == nil || err.Error() != genericError {
+				t.Fatalf("err = %v, want generic", err)
+			}
+		})
 	}
 }
