@@ -16,6 +16,9 @@ const (
 
 	// defaultTimeout is the default timeout for command execution
 	defaultTimeout = 30 * time.Second
+
+	// waitDelay bounds how long to wait for output pipes after the command is killed
+	waitDelay = 5 * time.Second
 )
 
 var execCommandContext = exec.CommandContext
@@ -91,6 +94,9 @@ func RunHostCommand(ctx context.Context, command string, args []string, opts *Ru
 	if len(opts.Environment) > 0 {
 		cmd.Env = append(cmd.Env, opts.Environment...)
 	}
+
+	// Do not block on output pipes held open by a child after the kill.
+	cmd.WaitDelay = waitDelay
 
 	// Capture output
 	var stdout, stderr bytes.Buffer

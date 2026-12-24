@@ -171,6 +171,7 @@ native_go_test(
         "//common_utils",
         "//internal/download",
         "//pkg/bypass",
+        "//pkg/configsave",
         "//pkg/interceptors",
         "//pkg/interceptors/dpuproxy",
         "//pkg/gnoi/debug",

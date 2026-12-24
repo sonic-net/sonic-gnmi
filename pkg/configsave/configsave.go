@@ -17,6 +17,10 @@ const (
 	genericError  = "config save failed"
 )
 
+// saveLock serializes saves: the CLI rewrites the startup files in place, so
+// overlapping saves could leave invalid JSON. A channel lets waiters give up.
+var saveLock = make(chan struct{}, 1)
+
 // Runner runs a command on the host. exec.RunHostCommand satisfies it.
 type Runner func(ctx context.Context, command string, args []string, opts *exec.RunHostCommandOptions) (*exec.CommandResult, error)
 
@@ -25,10 +29,20 @@ func Save(ctx context.Context) error {
 	return SaveWithRunner(ctx, exec.RunHostCommand)
 }
 
-// SaveWithRunner runs "config save -y" using the given runner.
+// SaveWithRunner runs "config save -y" using the given runner. Saves are
+// serialized; waiting for an earlier save is bounded by the save timeout.
 // Failures return the first stderr line containing "Error", or a generic
 // message. Raw command output is never returned.
 func SaveWithRunner(ctx context.Context, run Runner) error {
+	waitCtx, cancel := context.WithTimeout(ctx, saveTimeout)
+	defer cancel()
+	select {
+	case saveLock <- struct{}{}:
+		defer func() { <-saveLock }()
+	case <-waitCtx.Done():
+		return errors.New(genericError)
+	}
+
 	result, err := run(ctx, configCommand, []string{"save", "-y"}, &exec.RunHostCommandOptions{Timeout: saveTimeout})
 	if err != nil {
 		return errors.New(genericError)

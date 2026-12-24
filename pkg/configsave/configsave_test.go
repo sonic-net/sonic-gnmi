@@ -3,6 +3,7 @@ package configsave
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,5 +70,52 @@ func TestSaveUsesHostRunnerOnly(t *testing.T) {
 	}
 	if c.command == "" {
 		t.Fatal("runner not invoked")
+	}
+}
+
+func TestSaveSerialized(t *testing.T) {
+	var running, maxRunning int32
+	var mu sync.Mutex
+	runner := func(ctx context.Context, command string, args []string, opts *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		mu.Lock()
+		running++
+		if running > maxRunning {
+			maxRunning = running
+		}
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return &exec.CommandResult{}, nil
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := SaveWithRunner(context.Background(), runner); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if maxRunning != 1 {
+		t.Errorf("max concurrent saves = %d, want 1", maxRunning)
+	}
+}
+
+func TestSaveLockWaitIsBounded(t *testing.T) {
+	saveLock <- struct{}{}
+	defer func() { <-saveLock }()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	called := false
+	err := SaveWithRunner(ctx, func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		called = true
+		return &exec.CommandResult{}, nil
+	})
+	if err == nil || err.Error() != genericError || called {
+		t.Fatalf("err = %v, called = %v", err, called)
 	}
 }

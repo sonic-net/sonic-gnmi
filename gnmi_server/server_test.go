@@ -23,12 +23,14 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
 	"github.com/Azure/sonic-mgmt-common/translib/db"
 	"github.com/sonic-net/sonic-gnmi/common_utils"
+	"github.com/sonic-net/sonic-gnmi/pkg/configsave"
 	spb "github.com/sonic-net/sonic-gnmi/proto"
 	sgpb "github.com/sonic-net/sonic-gnmi/proto/gnoi"
 	spb_jwt "github.com/sonic-net/sonic-gnmi/proto/gnoi/jwt"
@@ -6053,6 +6055,12 @@ func TestGNMINative(t *testing.T) {
 	defer mock2.Reset()
 	mock3 := gomonkey.ApplyFunc(sdc.RunPyCode, func(text string) error { return nil })
 	defer mock3.Reset()
+	var saveCalls int32
+	mockSave := gomonkey.ApplyFunc(configsave.Save, func(ctx context.Context) error {
+		atomic.AddInt32(&saveCalls, 1)
+		return nil
+	})
+	defer mockSave.Reset()
 
 	sdcfg.Init()
 	s := createServer(t, 8080)
@@ -6073,6 +6081,9 @@ func TestGNMINative(t *testing.T) {
 		t.Errorf("Fail to execute pytest: %v", err)
 	} else {
 		fmt.Println(string(result))
+	}
+	if atomic.LoadInt32(&saveCalls) == 0 {
+		t.Errorf("native config save should have been invoked by Set")
 	}
 
 	var counters [int(common_utils.COUNTER_SIZE)]uint64
@@ -6975,25 +6986,23 @@ func TestMasterArbitration(t *testing.T) {
 }
 
 func TestSaveOnSet(t *testing.T) {
-	// Fail client creation
-	fakeDBC := gomonkey.ApplyFuncReturn(ssc.NewDbusClient, nil, fmt.Errorf("Fail Create"))
-	if err := SaveOnSetEnabled(); err == nil {
-		t.Error("Expected Client Failure")
-	}
-	fakeDBC.Reset()
-
-	// Successful Dbus call
-	goodDbus := gomonkey.ApplyFuncReturn(ssc.DbusApi, nil, nil)
+	var gotCtx context.Context
+	good := gomonkey.ApplyFunc(configsave.Save, func(ctx context.Context) error {
+		gotCtx = ctx
+		return nil
+	})
 	if err := SaveOnSetEnabled(); err != nil {
-		t.Error("Unexpected DBUS failure")
+		t.Errorf("Unexpected save failure: %v", err)
 	}
-	goodDbus.Reset()
+	if gotCtx == nil {
+		t.Error("native save was not invoked")
+	}
+	good.Reset()
 
-	// Fail Dbus call
-	badDbus := gomonkey.ApplyFuncReturn(ssc.DbusApi, nil, fmt.Errorf("Fail Send"))
-	defer badDbus.Reset()
+	bad := gomonkey.ApplyFuncReturn(configsave.Save, fmt.Errorf("Fail Save"))
+	defer bad.Reset()
 	if err := SaveOnSetEnabled(); err == nil {
-		t.Error("Expected DBUS failure")
+		t.Error("Expected save failure")
 	}
 }
 
