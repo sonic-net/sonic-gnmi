@@ -17,7 +17,7 @@ const (
 // Factory reset is not supported on SONiC yet, so the request is always
 // answered with a ResetError.
 func (srv *Server) Start(ctx context.Context, req *factory_reset.StartRequest) (*factory_reset.StartResponse, error) {
-	_, err := authenticate(srv.config, ctx, "gnoi", false)
+	_, err := authenticate(srv.config, ctx, "gnoi", true)
 	if err != nil {
 		return nil, err
 	}
