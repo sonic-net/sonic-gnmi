@@ -5,28 +5,69 @@ import (
 	"fmt"
 	log "github.com/golang/glog"
 	ospb "github.com/openconfig/gnoi/os"
+	syspb "github.com/openconfig/gnoi/system"
 	gnoios "github.com/sonic-net/sonic-gnmi/pkg/gnoi/os"
-	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	json "google.golang.org/protobuf/encoding/protojson"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
+
+// imgDirReserve is the space a transfer always leaves free in ImgDir. On the
+// switch ImgDir is on /host, next to the installed images and the config.
+const imgDirReserve uint64 = 1 << 30
 
 var (
-	sem                sync.Mutex
-	totalBytesReceived = make(map[string]uint64)
-	handleOSVerify     = gnoios.HandleVerify
+	sem              sync.Mutex
+	handleOSVerify   = gnoios.HandleVerify
+	handleOSActivate = gnoios.HandleActivate
+
+	// imgDirFreeSpace returns the bytes available to unprivileged writers
+	// on the filesystem holding dir.
+	imgDirFreeSpace = func(dir string) (uint64, error) {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(dir, &st); err != nil {
+			return 0, err
+		}
+		return st.Bavail * uint64(st.Bsize), nil
+	}
 )
 
-func (srv *OSServer) processTransferReq(req *ospb.InstallRequest) *ospb.InstallResponse {
+func tooLargeResponse(format string, a ...interface{}) *ospb.InstallResponse {
+	return &ospb.InstallResponse{
+		Response: &ospb.InstallResponse_InstallError{
+			InstallError: &ospb.InstallError{
+				Type:   ospb.InstallError_TOO_LARGE,
+				Detail: fmt.Sprintf(format, a...),
+			},
+		},
+	}
+}
+
+// checkImgDirSpace returns a TOO_LARGE response if writing size more bytes
+// into dir would leave less than imgDirReserve free. A directory whose free
+// space cannot be read is not rejected here; writing to it fails on its own.
+func checkImgDirSpace(dir string, size uint64) *ospb.InstallResponse {
+	free, err := imgDirFreeSpace(dir)
+	if err != nil {
+		log.Warningf("Unable to read free space of %s: %v", dir, err)
+		return nil
+	}
+	if free < imgDirReserve || size > free-imgDirReserve {
+		return tooLargeResponse("%d bytes do not fit in %s: %d bytes free, %d of them reserved",
+			size, dir, free, imgDirReserve)
+	}
+	return nil
+}
+
+func (srv *OSServer) processTransferReq(ctx context.Context, req *ospb.InstallRequest) (*ospb.InstallResponse, error) {
 	log.Infof("processTransferReq: %v", req)
-	transferReq := req.GetTransferRequest()
-	if transferReq.GetVersion() == "" {
+	version := req.GetTransferRequest().GetVersion()
+	if version == "" {
 		log.Errorf("processTransferReq: TransferRequest must contain a valid OS version.")
 		return &ospb.InstallResponse{
 			Response: &ospb.InstallResponse_InstallError{
@@ -35,99 +76,14 @@ func (srv *OSServer) processTransferReq(req *ospb.InstallRequest) *ospb.InstallR
 					Detail: "TransferRequest must contain a valid OS version.",
 				},
 			},
-		}
+		}, nil
 	}
-	// Front end marshals the request, and sends to the sonic-host-service.
-	// Back end is expected to return the response in JSON format.
-	reqStr, err := json.Marshal(req)
-	if err != nil {
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Failed to marshal TransferReady JSON: err: %v, req: %v, reqStr: %v", err, req, reqStr),
-				},
-			},
-		}
-
-	}
-	respStr, err := srv.backend.InstallOS(string(reqStr))
-	log.Infof("processTransferReq: Backend response %s", respStr)
-	if err != nil {
-		// Convert the generic error to a gRPC status object
-		st, ok := status.FromError(err)
-		if ok && st.Code() == codes.Unimplemented {
-			log.Errorf("processTransferReq: Backend returned OS unimplemented error.")
-			return nil // signal caller to return codes.Unimplemented
-		}
-		log.Errorf("processTransferReq: Error in processing install from backend")
-		// Fallback to returning a detailed InstallError for other types of errors
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Error in TransferReady response: err: %v, reqStr: %v, respStr: %v", err, reqStr, respStr),
-				},
-			},
-		}
-	}
-
-	resp := &ospb.InstallResponse{}
-	if err := json.Unmarshal([]byte(respStr), resp); err != nil {
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Failed to unmarshal TransferReady JSON: err: %v, respStr: %v", err, respStr),
-				},
-			},
-		}
-
-	}
-	log.Infof("processTransferReq: complete.")
-	return resp
-}
-func (srv *OSServer) processTransferEnd(req *ospb.InstallRequest) *ospb.InstallResponse {
-	// Front end marshals the request, and sends to the sonic-host-service.
-	// Back end is expected to return the response in JSON format.
-
-	log.Infof("processTransferEnd: %v", req)
-	reqStr, err := json.Marshal(req)
-	if err != nil {
-		log.Errorf("Failed to marshal TransferEnd JSON: err: %v, req: %v, reqStr: %v", err, req, reqStr)
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Failed to marshal TransferEnd JSON: err: %v, req: %v, reqStr: %v", err, req, reqStr),
-				},
-			},
-		}
-	}
-	respStr, err := srv.backend.InstallOS(string(reqStr))
-	log.Infof("processTransferEnd: Backend response %s", respStr)
-	if err != nil {
-		log.Errorf("Received error from OSServer.TransferEnd: err: %v, reqStr: %v, respStr: %v", err, reqStr, respStr)
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Error in TransferEnd response: err: %v, reqStr: %v, respStr: %v", err, reqStr, respStr),
-				},
-			},
-		}
-	}
-	resp := &ospb.InstallResponse{}
-	if err := json.Unmarshal([]byte(respStr), resp); err != nil {
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Failed to unmarshal TransferEnd JSON: err: %v, respStr: %v", err, respStr),
-				},
-			},
-		}
-
-	}
-	log.Infof("processTransferEnd: complete.")
-	return resp
+	return srv.backend.PrepareInstall(ctx, version)
 }
 
-func (srv *OSServer) processTransferContent(transferContent []byte, imgPath string) *ospb.InstallResponse {
+// processTransferContent appends transferContent to imgPath, which already
+// holds received bytes of this transfer.
+func (srv *OSServer) processTransferContent(transferContent []byte, imgPath string, received uint64) *ospb.InstallResponse {
 	log.Infof("processTransferContent: file %v", imgPath)
 
 	// Base directory where the images should reside (e.g., /tmp)
@@ -168,6 +124,11 @@ func (srv *OSServer) processTransferContent(transferContent []byte, imgPath stri
 				},
 			},
 		}
+	}
+
+	if resp := checkImgDirSpace(dir, uint64(len(transferContent))); resp != nil {
+		log.Errorf("processTransferContent: %s", resp.GetInstallError().GetDetail())
+		return resp
 	}
 
 	// Open the file for writing (create or append)
@@ -214,13 +175,12 @@ func (srv *OSServer) processTransferContent(transferContent []byte, imgPath stri
 		}
 	}
 
-	// Update progress (total bytes received)
-	totalBytesReceived[safePath] += uint64(len(transferContent))
-	log.Infof("processTransferContent: complete. Wrote %d bytes to %s", totalBytesReceived[safePath], safePath)
+	received += uint64(len(transferContent))
+	log.Infof("processTransferContent: complete. Wrote %d bytes to %s", received, safePath)
 	return &ospb.InstallResponse{
 		Response: &ospb.InstallResponse_TransferProgress{
 			TransferProgress: &ospb.TransferProgress{
-				BytesReceived: totalBytesReceived[safePath],
+				BytesReceived: received,
 			},
 		},
 	}
@@ -296,12 +256,17 @@ func (srv *OSServer) Install(stream ospb.OS_InstallServer) error {
 		err = status.Errorf(codes.InvalidArgument, "Expected TransferRequest.")
 		return err
 	}
-	resp := srv.processTransferReq(req)
+	resp, err := srv.processTransferReq(ctx, req)
+	if err != nil {
+		log.Errorf("Install: Failed to process TransferRequest: %v", err)
+		return err
+	}
 	log.Infof("Install: Response received %v", resp)
-
-	if resp == nil {
-		log.Errorf("Install: TransferReady not received. Returning OS Unimplemented (backend not supported)")
-		return status.Errorf(codes.Unimplemented, "OS Install not supported")
+	if size := transferReq.GetPackageSize(); size > 0 && resp.GetTransferReady() != nil {
+		if tooLarge := checkImgDirSpace(srv.ImgDir, size); tooLarge != nil {
+			log.Errorf("Install: package_size rejected: %s", tooLarge.GetInstallError().GetDetail())
+			resp = tooLarge
+		}
 	}
 
 	if resp != nil {
@@ -316,8 +281,13 @@ func (srv *OSServer) Install(stream ospb.OS_InstallServer) error {
 		err = status.Errorf(codes.Aborted, "Failed to process TransferRequest.")
 		return err
 	}
+	if resp.GetValidated() != nil {
+		log.Infof("Install: Version %v is already installed, skipping transfer", transferReq.GetVersion())
+		return nil
+	}
 
 	imgPath := srv.getVersionPath(transferReq.GetVersion())
+	var received uint64
 	imgTransferInitiated := false
 	defer func() {
 		if imgTransferInitiated {
@@ -353,7 +323,14 @@ func (srv *OSServer) Install(stream ospb.OS_InstallServer) error {
 			return status.Errorf(codes.Aborted, "Image already exists: %s", imgPath)
 		}
 		imgTransferInitiated = true
-		resp := srv.processTransferContent(req.GetTransferContent(), imgPath)
+		content := req.GetTransferContent()
+		var resp *ospb.InstallResponse
+		if size := transferReq.GetPackageSize(); size > 0 && uint64(len(content)) > size-received {
+			resp = tooLargeResponse("Received more than the package_size of %d bytes", size)
+		} else {
+			resp = srv.processTransferContent(content, imgPath, received)
+			received = resp.GetTransferProgress().GetBytesReceived()
+		}
 		log.Infof("Install: Response received %v", resp)
 		if resp != nil {
 			if err := stream.Send(resp); err != nil {
@@ -378,7 +355,11 @@ func (srv *OSServer) Install(stream ospb.OS_InstallServer) error {
 		return err
 	}
 	log.Infof("Install: Received TransferEnd")
-	resp = srv.processTransferEnd(req)
+	resp, err = srv.backend.InstallImage(ctx, transferReq.GetVersion(), imgPath)
+	if err != nil {
+		log.Errorf("Install: Failed to install %s: %v", imgPath, err)
+		return err
+	}
 	log.Infof("Install: Response received %v", resp)
 	if resp != nil {
 		if err := stream.Send(resp); err != nil {
@@ -408,43 +389,51 @@ func (srv *OSServer) Activate(ctx context.Context, req *ospb.ActivateRequest) (*
 	image := req.GetVersion()
 	log.Infof("Requested to activate image %s", image)
 
-	dbus, err := ssc.NewDbusClient()
-	if err != nil {
-		log.Errorf("Failed to create dbus client: %v", err)
-		return nil, err
-	}
-	defer dbus.Close()
-
-	var resp ospb.ActivateResponse
-	err = dbus.ActivateImage(image)
+	resp, err := handleOSActivate(ctx, req)
 	if err != nil {
 		log.Errorf("Failed to activate image %s: %v", image, err)
-		image_not_exists := os.IsNotExist(err) ||
-			(strings.Contains(strings.ToLower(err.Error()), "not") &&
-				strings.Contains(strings.ToLower(err.Error()), "exist"))
-		if image_not_exists {
-			// Image does not exist.
-			resp.Response = &ospb.ActivateResponse_ActivateError{
-				ActivateError: &ospb.ActivateError{
-					Type:   ospb.ActivateError_NON_EXISTENT_VERSION,
-					Detail: err.Error(),
-				},
-			}
-		} else {
-			// Other error.
-			resp.Response = &ospb.ActivateResponse_ActivateError{
-				ActivateError: &ospb.ActivateError{
-					Type:   ospb.ActivateError_UNSPECIFIED,
-					Detail: err.Error(),
-				},
-			}
-		}
-		return &resp, nil
+		return nil, err
+	}
+	if activateErr := resp.GetActivateError(); activateErr != nil {
+		log.Errorf("Failed to activate image %s: %v", image, activateErr)
+		return resp, nil
 	}
 
 	log.Infof("Successfully activated image %s", image)
-	resp.Response = &ospb.ActivateResponse_ActivateOk{}
-	return &resp, nil
+
+	if !req.GetNoReboot() && srv.isRunningImage(ctx, image) {
+		log.Infof("Image %s is already running, not rebooting", image)
+	} else if !req.GetNoReboot() {
+		log.Infof("Rebooting to boot activated image %s", image)
+		rebootReq := &syspb.RebootRequest{
+			Method:  syspb.RebootMethod_COLD,
+			Message: fmt.Sprintf("gNOI OS.Activate %s", image),
+		}
+		if _, err := srv.Reboot(ctx, rebootReq); err != nil {
+			log.Errorf("Failed to reboot after activating image %s: %v", image, err)
+			return &ospb.ActivateResponse{
+				Response: &ospb.ActivateResponse_ActivateError{
+					ActivateError: &ospb.ActivateError{
+						Type:   ospb.ActivateError_UNSPECIFIED,
+						Detail: fmt.Sprintf("Image %s activated but reboot failed: %v", image, err),
+					},
+				},
+			}, nil
+		}
+	}
+
+	return resp, nil
+}
+
+// isRunningImage reports whether image is the running OS. If the running
+// image cannot be read it reports false, so Activate still reboots.
+func (srv *OSServer) isRunningImage(ctx context.Context, image string) bool {
+	current, err := handleOSVerify(ctx, &ospb.VerifyRequest{})
+	if err != nil {
+		log.Warningf("Unable to read the running image: %v", err)
+		return false
+	}
+	return current.GetVersion() == image
 }
 
 func (srv *OSServer) Verify(ctx context.Context, req *ospb.VerifyRequest) (*ospb.VerifyResponse, error) {
