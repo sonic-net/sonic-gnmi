@@ -194,15 +194,28 @@ func TestRunHostCommandTimeoutKillsForkedChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child pid not recorded: %v", err)
 	}
-	pid, _ := strconv.Atoi(string(data))
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		t.Fatalf("invalid child pid %q: %v", data, err)
+	}
 	deadline := time.Now().Add(2 * time.Second)
-	for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
+	for processAlive(pid) && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if syscall.Kill(pid, 0) == nil {
+	if processAlive(pid) {
 		syscall.Kill(pid, syscall.SIGKILL)
 		t.Error("forked child survived the timeout")
 	}
+}
+
+// processAlive reports whether pid is running; zombies count as exited.
+func processAlive(pid int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	end := strings.LastIndex(string(stat), ") ")
+	return end >= 0 && end+2 < len(stat) && stat[end+2] != 'Z'
 }
 
 func TestRunHostCommandRejectsEmptyCommand(t *testing.T) {
