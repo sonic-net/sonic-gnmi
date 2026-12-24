@@ -12,9 +12,15 @@ import (
 )
 
 const (
+	// The save runs as a transient host unit so that stopping the gNMI
+	// container cannot kill it mid-write. The fixed unit name also keeps a
+	// second save from starting while one is still running.
+	systemdRun    = "/usr/bin/systemd-run"
+	unitName      = "gnmi-config-save"
 	configCommand = "/usr/local/bin/config"
 	saveTimeout   = 60 * time.Second
 	genericError  = "config save failed"
+	busyError     = "config save already in progress"
 )
 
 // saveLock serializes saves: the CLI rewrites the startup files in place, so
@@ -29,7 +35,8 @@ func Save(ctx context.Context) error {
 	return SaveWithRunner(ctx, exec.RunHostCommand)
 }
 
-// SaveWithRunner runs "config save -y" using the given runner. Saves are
+// SaveWithRunner runs "config save -y" as a transient host unit using the
+// given runner. Saves are
 // serialized. The save is never interrupted: the CLI rewrites the startup
 // files in place, so killing it could leave partial JSON. When ctx or the save
 // timeout expires, the caller gets a generic error and the lock stays held
@@ -40,31 +47,9 @@ func SaveWithRunner(ctx context.Context, run Runner) error {
 	waitCtx, cancel := context.WithTimeout(ctx, saveTimeout)
 	defer cancel()
 	if !acquire(waitCtx) {
-		return errors.New(genericError)
+		return errors.New(busyError)
 	}
 	return saveLocked(ctx, waitCtx, run)
-}
-
-// ApplyAndSave runs apply and then saves the configuration while holding the
-// save lock, so a save never persists a partially applied update. The lock
-// wait and the save each get their own save-timeout deadline.
-func ApplyAndSave(ctx context.Context, apply func() error) error {
-	return applyAndSave(ctx, apply, exec.RunHostCommand)
-}
-
-func applyAndSave(ctx context.Context, apply func() error, run Runner) error {
-	lockCtx, cancelLock := context.WithTimeout(ctx, saveTimeout)
-	defer cancelLock()
-	if !acquire(lockCtx) {
-		return errors.New(genericError)
-	}
-	if err := apply(); err != nil {
-		<-saveLock
-		return err
-	}
-	saveCtx, cancelSave := context.WithTimeout(ctx, saveTimeout)
-	defer cancelSave()
-	return saveLocked(ctx, saveCtx, run)
 }
 
 // acquire takes the save lock unless ctx has expired. It does not start a
@@ -100,7 +85,8 @@ func saveLocked(ctx, deadline context.Context, run Runner) error {
 
 func runSave(ctx context.Context, run Runner) error {
 	opts := &exec.RunHostCommandOptions{Timeout: saveTimeout, NoKillOnTimeout: true}
-	result, err := run(ctx, configCommand, []string{"save", "-y"}, opts)
+	args := []string{"--wait", "--collect", "--pipe", "--quiet", "--unit=" + unitName, configCommand, "save", "-y"}
+	result, err := run(ctx, systemdRun, args, opts)
 	if err != nil {
 		return errors.New(genericError)
 	}
@@ -111,6 +97,9 @@ func runSave(ctx context.Context, run Runner) error {
 }
 
 func failureMessage(stderr string) string {
+	if strings.Contains(stderr, unitName+".service") && strings.Contains(stderr, "already") {
+		return busyError
+	}
 	for _, line := range strings.Split(stderr, "\n") {
 		if strings.Contains(line, "Error") {
 			return strings.TrimSpace(line)

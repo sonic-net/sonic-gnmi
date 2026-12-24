@@ -3,6 +3,7 @@ package configsave
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -28,11 +29,12 @@ func TestSaveArgvAndTimeout(t *testing.T) {
 	if err := SaveWithRunner(context.Background(), fakeRunner(&c, &exec.CommandResult{}, nil)); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if c.command != "/usr/local/bin/config" {
+	if c.command != "/usr/bin/systemd-run" {
 		t.Errorf("command = %q", c.command)
 	}
-	if len(c.args) != 2 || c.args[0] != "save" || c.args[1] != "-y" {
-		t.Errorf("args = %v", c.args)
+	want := []string{"--wait", "--collect", "--pipe", "--quiet", "--unit=gnmi-config-save", "/usr/local/bin/config", "save", "-y"}
+	if !reflect.DeepEqual(c.args, want) {
+		t.Errorf("args = %v, want %v", c.args, want)
 	}
 	if c.opts == nil || c.opts.Timeout != 60*time.Second || !c.opts.NoKillOnTimeout {
 		t.Errorf("opts = %+v", c.opts)
@@ -49,6 +51,7 @@ func TestSaveErrorMapping(t *testing.T) {
 		{"first Error line", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "warn\n  Error: disk full  \nError: other\n", Stdout: "secret-out"}, nil, "Error: disk full"},
 		{"no Error line", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "/secret/path boom\n"}, nil, genericError},
 		{"nonzero exit only", &exec.CommandResult{ExitCode: 2}, nil, genericError},
+		{"unit already running", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Failed to start transient service unit: Unit gnmi-config-save.service was already loaded or has a fragment file.\n"}, nil, busyError},
 		{"runner error", nil, errors.New("nsenter: /secret"), genericError},
 	}
 	for _, tt := range tests {
@@ -115,7 +118,7 @@ func TestSaveLockWaitIsBounded(t *testing.T) {
 		called = true
 		return &exec.CommandResult{}, nil
 	})
-	if err == nil || err.Error() != genericError || called {
+	if err == nil || err.Error() != busyError || called {
 		t.Fatalf("err = %v, called = %v", err, called)
 	}
 }
@@ -196,34 +199,5 @@ func TestSaveAlreadyExpiredContextDoesNotRun(t *testing.T) {
 		if err == nil || called {
 			t.Fatalf("err = %v, called = %v", err, called)
 		}
-	}
-}
-
-func TestApplyAndSaveOrderingAndLock(t *testing.T) {
-	var order []string
-	run := func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
-		order = append(order, "save")
-		return &exec.CommandResult{}, nil
-	}
-	err := applyAndSave(context.Background(), func() error {
-		order = append(order, "apply")
-		// The lock is held while the update is applied.
-		if len(saveLock) != 1 {
-			t.Error("save lock not held during apply")
-		}
-		return nil
-	}, run)
-	if err != nil || len(order) != 2 || order[0] != "apply" || order[1] != "save" {
-		t.Fatalf("err = %v, order = %v", err, order)
-	}
-
-	order = nil
-	want := errors.New("patch failed")
-	err = applyAndSave(context.Background(), func() error { return want }, run)
-	if err != want || len(order) != 0 {
-		t.Fatalf("err = %v, order = %v; want apply error and no save", err, order)
-	}
-	if len(saveLock) != 0 {
-		t.Error("save lock leaked after apply failure")
 	}
 }

@@ -1572,12 +1572,14 @@ func (c *MixedDbClient) SetIncrementalConfig(delete []*gnmipb.Path, replace []*g
 		return err
 	}
 
-	return configsave.ApplyAndSave(context.Background(), func() error {
-		if c.origin == "sonic-db" {
-			return sc.ApplyPatchDb(string(text))
-		}
-		return nil
-	})
+	if c.origin == "sonic-db" {
+		err = sc.ApplyPatchDb(string(text))
+	}
+
+	if err == nil {
+		err = configsave.Save(context.Background())
+	}
+	return err
 }
 
 func (c *MixedDbClient) SetFullConfig(delete []*gnmipb.Path, replace []*gnmipb.Update, update []*gnmipb.Update) error {
@@ -1616,9 +1618,12 @@ func (c *MixedDbClient) ReplaceFullConfig(delete []*gnmipb.Path, replace []*gnmi
 		return err
 	}
 
-	return configsave.ApplyAndSave(context.Background(), func() error {
-		return sc.ConfigReplace(string(content))
-	})
+	err = sc.ConfigReplace(string(content))
+
+	if err == nil {
+		err = configsave.Save(context.Background())
+	}
+	return err
 }
 
 func (c *MixedDbClient) SetDB(delete []*gnmipb.Path, replace []*gnmipb.Update, update []*gnmipb.Update) error {

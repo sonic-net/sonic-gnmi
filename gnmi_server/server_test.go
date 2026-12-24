@@ -6056,10 +6056,7 @@ func TestGNMINative(t *testing.T) {
 	mock3 := gomonkey.ApplyFunc(sdc.RunPyCode, func(text string) error { return nil })
 	defer mock3.Reset()
 	var saveCalls int32
-	mockSave := gomonkey.ApplyFunc(configsave.ApplyAndSave, func(ctx context.Context, apply func() error) error {
-		if err := apply(); err != nil {
-			return err
-		}
+	mockSave := gomonkey.ApplyFunc(configsave.Save, func(ctx context.Context) error {
 		atomic.AddInt32(&saveCalls, 1)
 		return nil
 	})
@@ -6156,9 +6153,7 @@ func TestGNMINativeMultiNamespace(t *testing.T) {
 		return &dbus.Call{}
 	})
 	defer mock2.Reset()
-	mockSave := gomonkey.ApplyFunc(configsave.ApplyAndSave, func(ctx context.Context, apply func() error) error {
-		return apply()
-	})
+	mockSave := gomonkey.ApplyFuncReturn(configsave.Save, nil)
 	defer mockSave.Reset()
 	sdcfg.Init()
 	err := test_utils.SetupMultiNamespace()
