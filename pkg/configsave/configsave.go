@@ -63,7 +63,9 @@ func SaveWithRunner(ctx context.Context, run Runner) error {
 	if !acquire(waitCtx) {
 		return errors.New(busyError)
 	}
-	return saveLocked(ctx, waitCtx, run)
+	// Snapshot the tunables here so a worker that outlives this call never
+	// reads the package variables again.
+	return saveLocked(ctx, waitCtx, run, timings{busyRetryDelay, journalRetryDelay, journalAttempts})
 }
 
 // acquire takes the save lock unless ctx has expired. It does not start a
@@ -83,14 +85,20 @@ func acquire(ctx context.Context) bool {
 
 // saveLocked runs the save with the lock held and releases the lock only when
 // the host command exits, even if the caller stops waiting at deadline.
-func saveLocked(ctx, deadline context.Context, run Runner) error {
+// timings holds the retry settings for one save.
+type timings struct {
+	busyDelay, journalDelay time.Duration
+	journalAttempts         int
+}
+
+func saveLocked(ctx, deadline context.Context, run Runner, tm timings) error {
 	var backingOff atomic.Bool
 	done := make(chan error, 1)
 	go func() {
 		var once sync.Once
 		release := func() { once.Do(func() { <-saveLock }) }
 		defer release()
-		done <- runSave(context.WithoutCancel(ctx), deadline, run, release, &backingOff)
+		done <- runSave(context.WithoutCancel(ctx), deadline, run, release, &backingOff, tm)
 	}()
 	select {
 	case err := <-done:
@@ -107,7 +115,7 @@ func saveLocked(ctx, deadline context.Context, run Runner) error {
 // runSave starts the unit and waits for it. It calls release as soon as the
 // writer has exited, before reading diagnostics. The deadline is checked
 // before every start, but a start already handed to the runner finishes.
-func runSave(ctx, deadline context.Context, run Runner, release func(), backingOff *atomic.Bool) error {
+func runSave(ctx, deadline context.Context, run Runner, release func(), backingOff *atomic.Bool, tm timings) error {
 	runID, err := newRunID()
 	if err != nil {
 		return errors.New(genericError)
@@ -143,17 +151,17 @@ func runSave(ctx, deadline context.Context, run Runner, release func(), backingO
 		}
 		if !isBusy(result.Stderr) {
 			release()
-			return errors.New(failureMessage(readJournal(deadline, run, ident)))
+			return errors.New(failureMessage(readJournal(deadline, run, ident, tm)))
 		}
 		// The previous unit may have exited but not been unloaded yet.
 		backingOff.Store(true)
-		if dl, ok := deadline.Deadline(); ok && time.Now().Add(busyRetryDelay).After(dl) {
+		if dl, ok := deadline.Deadline(); ok && time.Now().Add(tm.busyDelay).After(dl) {
 			return errors.New(busyError)
 		}
 		select {
 		case <-deadline.Done():
 			return errors.New(busyError)
-		case <-time.After(busyRetryDelay):
+		case <-time.After(tm.busyDelay):
 		}
 		backingOff.Store(false)
 	}
@@ -163,7 +171,7 @@ func runSave(ctx, deadline context.Context, run Runner, release func(), backingO
 // identifier. Journald can lag behind the unit exit, so it waits a bounded
 // time for an "Error" line. ctx stops the lookup. It returns what it found,
 // or "" if the journal cannot be read.
-func readJournal(ctx context.Context, run Runner, ident string) string {
+func readJournal(ctx context.Context, run Runner, ident string, tm timings) string {
 	// Only the mount namespace is needed. nsenter forks when entering a PID
 	// namespace, and a timeout would then leave journalctl running.
 	opts := &exec.RunHostCommandOptions{Timeout: journalTimeout, Namespaces: []string{"mount"}}
@@ -171,12 +179,12 @@ func readJournal(ctx context.Context, run Runner, ident string) string {
 	// root-owned output from a service stream.
 	args := []string{"SYSLOG_IDENTIFIER=" + ident, "_UID=0", "_TRANSPORT=stdout", "-o", "cat", "--no-pager"}
 	out := ""
-	for i := 0; i < journalAttempts; i++ {
+	for i := 0; i < tm.journalAttempts; i++ {
 		if i > 0 {
 			select {
 			case <-ctx.Done():
 				return out
-			case <-time.After(journalRetryDelay):
+			case <-time.After(tm.journalDelay):
 			}
 		}
 		if ctx.Err() != nil {

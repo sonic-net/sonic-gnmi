@@ -232,7 +232,7 @@ func TestSetPathsSaveAfterDbusWrite(t *testing.T) {
 					return nil
 				})
 
-				err := set(&MixedDbClient{origin: "sonic-db", prefix: prefix})
+				err := set(&MixedDbClient{origin: "sonic-db", prefix: prefix, workPath: t.TempDir()})
 				wantSaves := 1
 				if dbusErr != nil {
 					wantSaves = 0

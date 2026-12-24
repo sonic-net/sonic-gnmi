@@ -364,7 +364,7 @@ func TestSaveDoesNotStartAfterDeadline(t *testing.T) {
 	err := runSave(ctx, deadline, func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
 		started = true
 		return &exec.CommandResult{}, nil
-	}, func() {}, &backingOff)
+	}, func() {}, &backingOff, timings{time.Millisecond, time.Millisecond, 1})
 	if started || err == nil {
 		t.Fatalf("started = %v, err = %v; want no start and an error", started, err)
 	}
@@ -391,7 +391,7 @@ func TestSaveJournalReadsStopWithWaitContext(t *testing.T) {
 		cancel()
 		return &exec.CommandResult{}, nil
 	}
-	_ = readJournal(ctx, run, "id")
+	_ = readJournal(ctx, run, "id", timings{time.Millisecond, time.Millisecond, 5})
 	if reads != 1 {
 		t.Fatalf("journal reads = %d, want 1 after the context ended", reads)
 	}
