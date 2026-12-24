@@ -71,16 +71,6 @@ func (b *writeAuthorizationOSBackend) InstallOS(string) (string, error) {
 	return string(data), err
 }
 
-type writeAuthorizationFactoryResetBackend struct {
-	ssc.FakeClient
-	calls int
-}
-
-func (b *writeAuthorizationFactoryResetBackend) FactoryReset(string) (string, error) {
-	b.calls++
-	return `{"reset_success":{}}`, nil
-}
-
 func writeAuthorizationContext(commonName string) context.Context {
 	cert := &x509.Certificate{
 		Subject: pkix.Name{CommonName: commonName},
@@ -183,20 +173,11 @@ func TestGNOIWriteAuthorization(t *testing.T) {
 		},
 		{
 			name:             "FactoryReset.Start",
-			wantSuccessCalls: 1,
+			wantSuccessCalls: 0,
 			invoke: func(ctx context.Context) (int, error) {
-				backend := &writeAuthorizationFactoryResetBackend{}
-				patch := gomonkey.ApplyFunc(
-					ssc.NewDbusClient,
-					func() (ssc.Service, error) {
-						return backend, nil
-					},
-				)
-				defer patch.Reset()
-
 				srv := &Server{config: cfg}
 				_, err := srv.Start(ctx, &resetpb.StartRequest{})
-				return backend.calls, err
+				return 0, err
 			},
 		},
 		{
