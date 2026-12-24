@@ -96,6 +96,10 @@ func runSave(ctx context.Context, run Runner) error {
 	opts := &exec.RunHostCommandOptions{Timeout: saveTimeout, NoKillOnTimeout: true}
 	args := []string{
 		"--wait", "--collect", "--quiet", "--unit=" + unitName,
+		// oneshot reports a signal-terminated save as a failure; no start
+		// timeout, so systemd never stops a running writer.
+		"--service-type=oneshot", "-p", "TimeoutStartSec=infinity",
+		"-p", "StandardOutput=null", "-p", "StandardError=journal",
 		"-p", "LogExtraFields=" + idField + "=" + runID,
 		configCommand, "save", "-y",
 	}
@@ -115,7 +119,9 @@ func runSave(ctx context.Context, run Runner) error {
 // readJournal returns the output of this run only, found by its unique id. It
 // returns "" if the journal cannot be read.
 func readJournal(ctx context.Context, run Runner, runID string) string {
-	opts := &exec.RunHostCommandOptions{Timeout: journalTimeout}
+	// Only the mount namespace is needed. nsenter forks when entering a PID
+	// namespace, and a timeout would then leave journalctl running.
+	opts := &exec.RunHostCommandOptions{Timeout: journalTimeout, Namespaces: []string{"mount"}}
 	result, err := run(ctx, journalctl, []string{idField + "=" + runID, "-o", "cat", "--no-pager"}, opts)
 	if err != nil || result == nil || result.ExitCode != 0 {
 		return ""

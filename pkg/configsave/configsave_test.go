@@ -33,9 +33,13 @@ func TestSaveArgvAndTimeout(t *testing.T) {
 	if c.command != "/usr/bin/systemd-run" {
 		t.Errorf("command = %q", c.command)
 	}
-	if len(c.args) != 9 || !reflect.DeepEqual(c.args[:4], []string{"--wait", "--collect", "--quiet", "--unit=gnmi-config-save"}) ||
-		c.args[4] != "-p" || !strings.HasPrefix(c.args[5], "LogExtraFields=GNMI_CONFIG_SAVE_ID=") ||
-		!reflect.DeepEqual(c.args[6:], []string{"/usr/local/bin/config", "save", "-y"}) {
+	want := []string{"--wait", "--collect", "--quiet", "--unit=gnmi-config-save",
+		"--service-type=oneshot", "-p", "TimeoutStartSec=infinity",
+		"-p", "StandardOutput=null", "-p", "StandardError=journal", "-p"}
+	n := len(want)
+	if len(c.args) != n+4 || !reflect.DeepEqual(c.args[:n], want) ||
+		!strings.HasPrefix(c.args[n], "LogExtraFields=GNMI_CONFIG_SAVE_ID=") ||
+		!reflect.DeepEqual(c.args[n+1:], []string{"/usr/local/bin/config", "save", "-y"}) {
 		t.Errorf("args = %v", c.args)
 	}
 	if c.opts == nil || c.opts.Timeout != 60*time.Second || !c.opts.NoKillOnTimeout {
@@ -226,12 +230,12 @@ func TestSaveFailureReadsOnlyThisRunsJournal(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("calls = %d, want 2", len(calls))
 	}
-	id := strings.TrimPrefix(calls[0].args[5], "LogExtraFields=GNMI_CONFIG_SAVE_ID=")
+	id := strings.TrimPrefix(calls[0].args[11+1], "LogExtraFields=GNMI_CONFIG_SAVE_ID=")
 	want := []string{"GNMI_CONFIG_SAVE_ID=" + id, "-o", "cat", "--no-pager"}
 	if id == "" || calls[1].command != "/usr/bin/journalctl" || !reflect.DeepEqual(calls[1].args, want) {
 		t.Errorf("journal call = %+v, want args %v", calls[1], want)
 	}
-	if calls[1].opts == nil || calls[1].opts.Timeout != 10*time.Second {
+	if calls[1].opts == nil || calls[1].opts.Timeout != 10*time.Second || !reflect.DeepEqual(calls[1].opts.Namespaces, []string{"mount"}) {
 		t.Errorf("journal opts = %+v", calls[1].opts)
 	}
 }
