@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -312,5 +313,43 @@ func TestSaveJournalWaitsForErrorLine(t *testing.T) {
 	err := SaveWithRunner(context.Background(), run)
 	if err == nil || err.Error() != "Error: late line" || reads != 3 {
 		t.Fatalf("err = %v, reads = %d", err, reads)
+	}
+}
+
+func TestSaveLockReleasedBeforeJournalRead(t *testing.T) {
+	fastRetries(t)
+	held := -1
+	run := func(_ context.Context, command string, _ []string, _ *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		if command == "/usr/bin/journalctl" {
+			held = len(saveLock)
+			return &exec.CommandResult{Stdout: "Error: x\n"}, nil
+		}
+		return &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1")}, nil
+	}
+	if err := SaveWithRunner(context.Background(), run); err == nil || held != 0 {
+		t.Fatalf("err = %v, lock held during journal read = %d; want 0", err, held)
+	}
+}
+
+func TestSaveBusyRetriesStopWhenRequestExpires(t *testing.T) {
+	fastRetries(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	busy := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Unit gnmi-config-save.service was already loaded\n"}
+	var starts int32
+	run := func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		if atomic.AddInt32(&starts, 1) == 2 {
+			cancel()
+		}
+		return busy, nil
+	}
+	_ = SaveWithRunner(ctx, run)
+	select {
+	case saveLock <- struct{}{}:
+		<-saveLock
+	case <-time.After(2 * time.Second):
+		t.Fatal("lock not released")
+	}
+	if n := atomic.LoadInt32(&starts); n > 3 {
+		t.Fatalf("starts = %d; retries continued after the request expired", n)
 	}
 }

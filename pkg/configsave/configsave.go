@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sonic-net/sonic-gnmi/pkg/exec"
@@ -85,8 +86,10 @@ func acquire(ctx context.Context) bool {
 func saveLocked(ctx, deadline context.Context, run Runner) error {
 	done := make(chan error, 1)
 	go func() {
-		defer func() { <-saveLock }()
-		done <- runSave(context.WithoutCancel(ctx), run)
+		var once sync.Once
+		release := func() { once.Do(func() { <-saveLock }) }
+		defer release()
+		done <- runSave(context.WithoutCancel(ctx), deadline, run, release)
 	}()
 	select {
 	case err := <-done:
@@ -96,7 +99,10 @@ func saveLocked(ctx, deadline context.Context, run Runner) error {
 	}
 }
 
-func runSave(ctx context.Context, run Runner) error {
+// runSave starts the unit and waits for it. It calls release as soon as the
+// writer has exited, before reading diagnostics. Retries stop when deadline
+// ends, but a start already in flight is left to finish.
+func runSave(ctx, deadline context.Context, run Runner, release func()) error {
 	runID, err := newRunID()
 	if err != nil {
 		return errors.New(genericError)
@@ -124,13 +130,18 @@ func runSave(ctx context.Context, run Runner) error {
 			return nil
 		}
 		if !isBusy(result.Stderr) {
+			release()
 			return errors.New(failureMessage(readJournal(ctx, run, ident)))
 		}
 		// The previous unit may have exited but not been unloaded yet.
 		if time.Since(start)+busyRetryDelay >= busyRetryWindow {
 			return errors.New(busyError)
 		}
-		time.Sleep(busyRetryDelay)
+		select {
+		case <-deadline.Done():
+			return errors.New(busyError)
+		case <-time.After(busyRetryDelay):
+		}
 	}
 }
 
