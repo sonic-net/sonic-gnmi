@@ -24,12 +24,6 @@ func (f *FakeClient) StopService(service string) error     { return nil }
 func (f *FakeClient) RestartService(service string) error  { return nil }
 func (f *FakeClient) ActivateImage(image string) error     { return nil }
 func (f *FakeClient) LoadDockerImage(image string) error   { return nil }
-func (f *FakeClient) FactoryReset(cmd string) (string, error) {
-	if cmd == "" {
-		return "", errors.New("Previous reset is ongoing")
-	}
-	return cmd, nil
-}
 func (f *FakeClient) InstallOS(req string) (string, error) {
 	if req == "" {
 		return "", errors.New("invalid OS install request")
