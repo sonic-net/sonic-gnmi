@@ -34,7 +34,7 @@ func TestSaveArgvAndTimeout(t *testing.T) {
 	if len(c.args) != 2 || c.args[0] != "save" || c.args[1] != "-y" {
 		t.Errorf("args = %v", c.args)
 	}
-	if c.opts == nil || c.opts.Timeout != 60*time.Second {
+	if c.opts == nil || c.opts.Timeout != 60*time.Second || !c.opts.NoKillOnTimeout {
 		t.Errorf("opts = %+v", c.opts)
 	}
 }
@@ -117,5 +117,62 @@ func TestSaveLockWaitIsBounded(t *testing.T) {
 	})
 	if err == nil || err.Error() != genericError || called {
 		t.Fatalf("err = %v, called = %v", err, called)
+	}
+}
+
+// A timed-out save returns an error but keeps running and keeps the lock
+// until the host command exits.
+func TestSaveTimeoutKeepsLockUntilCommandExits(t *testing.T) {
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	var cmdCtx context.Context
+	started := make(chan struct{})
+	slow := func(ctx context.Context, _ string, _ []string, _ *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		cmdCtx = ctx
+		close(started)
+		<-release
+		close(finished)
+		return &exec.CommandResult{}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	err := SaveWithRunner(ctx, slow)
+	if err == nil || err.Error() != genericError {
+		t.Fatalf("err = %v, want generic error", err)
+	}
+	<-started
+	if cmdCtx.Err() != nil {
+		t.Error("command context was cancelled on timeout")
+	}
+	select {
+	case <-finished:
+		t.Fatal("command was interrupted")
+	default:
+	}
+
+	// A second save cannot start while the first command is still running.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel2()
+	called := false
+	err = SaveWithRunner(ctx2, func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		called = true
+		return &exec.CommandResult{}, nil
+	})
+	if err == nil || called {
+		t.Fatalf("second save: err = %v, called = %v", err, called)
+	}
+
+	close(release)
+	<-finished
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if err := SaveWithRunner(context.Background(), fakeRunner(&call{}, &exec.CommandResult{}, nil)); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("lock not released after command exited")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

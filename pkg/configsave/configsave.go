@@ -30,8 +30,10 @@ func Save(ctx context.Context) error {
 }
 
 // SaveWithRunner runs "config save -y" using the given runner. Saves are
-// serialized; waiting for an earlier save and the save itself share one
-// save-timeout deadline.
+// serialized. The save is never interrupted: the CLI rewrites the startup
+// files in place, so killing it could leave partial JSON. When ctx or the save
+// timeout expires, the caller gets a generic error and the lock stays held
+// until the host command exits.
 // Failures return the first stderr line containing "Error", or a generic
 // message. Raw command output is never returned.
 func SaveWithRunner(ctx context.Context, run Runner) error {
@@ -39,12 +41,26 @@ func SaveWithRunner(ctx context.Context, run Runner) error {
 	defer cancel()
 	select {
 	case saveLock <- struct{}{}:
-		defer func() { <-saveLock }()
 	case <-waitCtx.Done():
 		return errors.New(genericError)
 	}
 
-	result, err := run(waitCtx, configCommand, []string{"save", "-y"}, &exec.RunHostCommandOptions{Timeout: saveTimeout})
+	done := make(chan error, 1)
+	go func() {
+		defer func() { <-saveLock }()
+		done <- runSave(context.WithoutCancel(ctx), run)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-waitCtx.Done():
+		return errors.New(genericError)
+	}
+}
+
+func runSave(ctx context.Context, run Runner) error {
+	opts := &exec.RunHostCommandOptions{Timeout: saveTimeout, NoKillOnTimeout: true}
+	result, err := run(ctx, configCommand, []string{"save", "-y"}, opts)
 	if err != nil {
 		return errors.New(genericError)
 	}

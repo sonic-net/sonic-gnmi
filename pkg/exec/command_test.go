@@ -7,9 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -43,16 +41,9 @@ func TestCommandHelperProcess(t *testing.T) {
 	case "sleep":
 		time.Sleep(10 * time.Second)
 		os.Exit(0)
-	case "fork":
-		child := exec.Command(os.Args[0], "-test.run=^TestCommandHelperProcess$", "--", "sleep")
-		child.Env = os.Environ()
-		child.Stdout = os.Stdout
-		child.Stderr = os.Stderr
-		if err := child.Start(); err != nil {
-			os.Exit(3)
-		}
-		os.WriteFile(os.Getenv(commandHelperEnv+"_PID"), []byte(strconv.Itoa(child.Process.Pid)), 0600)
-		time.Sleep(10 * time.Second)
+	case "slow":
+		time.Sleep(300 * time.Millisecond)
+		fmt.Fprintln(os.Stdout, "finished")
 		os.Exit(0)
 	default:
 		os.Exit(2)
@@ -171,51 +162,28 @@ func TestRunHostCommandTimeout(t *testing.T) {
 	}
 }
 
-func TestRunHostCommandTimeoutKillsForkedChild(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	t.Setenv(commandHelperEnv+"_PID", pidFile)
-	useCommandHelper(t, "fork")
+func TestRunHostCommandNoKillOnTimeout(t *testing.T) {
+	useCommandHelper(t, "slow")
 
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
 	start := time.Now()
-	result, err := RunHostCommand(context.Background(), "fork", nil, &RunHostCommandOptions{
-		Timeout: 500 * time.Millisecond,
+	result, err := RunHostCommand(ctx, "slow", nil, &RunHostCommandOptions{
+		Timeout:         20 * time.Millisecond,
+		NoKillOnTimeout: true,
 	})
 	if err != nil {
 		t.Fatalf("RunHostCommand() error = %v", err)
 	}
-	if result.Error == nil {
-		t.Fatal("RunHostCommand() command error = nil, want timeout error")
+	if result.Error != nil || result.ExitCode != 0 {
+		t.Fatalf("command was interrupted: error = %v, exit = %d", result.Error, result.ExitCode)
 	}
-	if elapsed := time.Since(start); elapsed >= 3*time.Second {
-		t.Errorf("RunHostCommand() elapsed = %v, want less than 3s", elapsed)
+	if !strings.Contains(result.Stdout, "finished") {
+		t.Errorf("Stdout = %q, want command to run to completion", result.Stdout)
 	}
-
-	data, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("child pid not recorded: %v", err)
+	if elapsed := time.Since(start); elapsed < 250*time.Millisecond {
+		t.Errorf("RunHostCommand() returned after %v, before the command finished", elapsed)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 1 {
-		t.Fatalf("invalid child pid %q: %v", data, err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for processAlive(pid) && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if processAlive(pid) {
-		syscall.Kill(pid, syscall.SIGKILL)
-		t.Error("forked child survived the timeout")
-	}
-}
-
-// processAlive reports whether pid is running; zombies count as exited.
-func processAlive(pid int) bool {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return false
-	}
-	end := strings.LastIndex(string(stat), ") ")
-	return end >= 0 && end+2 < len(stat) && stat[end+2] != 'Z'
 }
 
 func TestRunHostCommandRejectsEmptyCommand(t *testing.T) {

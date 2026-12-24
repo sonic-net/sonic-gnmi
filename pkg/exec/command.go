@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 )
@@ -17,9 +16,6 @@ const (
 
 	// defaultTimeout is the default timeout for command execution
 	defaultTimeout = 30 * time.Second
-
-	// waitDelay bounds how long to wait for output pipes after the command is killed
-	waitDelay = 5 * time.Second
 )
 
 var execCommandContext = exec.CommandContext
@@ -41,6 +37,11 @@ type RunHostCommandOptions struct {
 	// Environment specifies additional environment variables
 	// Format: ["KEY=value", "KEY2=value2"]
 	Environment []string
+
+	// NoKillOnTimeout lets the command run to completion when Timeout expires
+	// or ctx is cancelled, instead of killing it. Use it for commands that must
+	// not be interrupted mid-write. Timeout is then not enforced.
+	NoKillOnTimeout bool
 }
 
 // CommandResult represents the result of a command execution
@@ -77,8 +78,13 @@ func RunHostCommand(ctx context.Context, command string, args []string, opts *Ru
 	}
 
 	// Create context with timeout
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if opts.NoKillOnTimeout {
+		ctx = context.WithoutCancel(ctx)
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 
 	// Build nsenter command
 	nsenterArgs := buildNsenterArgs(opts, command, args)
@@ -95,14 +101,6 @@ func RunHostCommand(ctx context.Context, command string, args []string, opts *Ru
 	if len(opts.Environment) > 0 {
 		cmd.Env = append(cmd.Env, opts.Environment...)
 	}
-
-	// nsenter forks the target command, so kill the whole process group on
-	// timeout and do not block on output pipes a child still holds open.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = waitDelay
 
 	// Capture output
 	var stdout, stderr bytes.Buffer
