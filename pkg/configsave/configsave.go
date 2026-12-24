@@ -39,12 +39,52 @@ func Save(ctx context.Context) error {
 func SaveWithRunner(ctx context.Context, run Runner) error {
 	waitCtx, cancel := context.WithTimeout(ctx, saveTimeout)
 	defer cancel()
-	select {
-	case saveLock <- struct{}{}:
-	case <-waitCtx.Done():
+	if !acquire(waitCtx) {
 		return errors.New(genericError)
 	}
+	return saveLocked(ctx, waitCtx, run)
+}
 
+// ApplyAndSave runs apply and then saves the configuration while holding the
+// save lock, so a save never persists a partially applied update. The lock
+// wait and the save each get their own save-timeout deadline.
+func ApplyAndSave(ctx context.Context, apply func() error) error {
+	return applyAndSave(ctx, apply, exec.RunHostCommand)
+}
+
+func applyAndSave(ctx context.Context, apply func() error, run Runner) error {
+	lockCtx, cancelLock := context.WithTimeout(ctx, saveTimeout)
+	defer cancelLock()
+	if !acquire(lockCtx) {
+		return errors.New(genericError)
+	}
+	if err := apply(); err != nil {
+		<-saveLock
+		return err
+	}
+	saveCtx, cancelSave := context.WithTimeout(ctx, saveTimeout)
+	defer cancelSave()
+	return saveLocked(ctx, saveCtx, run)
+}
+
+// acquire takes the save lock unless ctx has expired. It does not start a
+// save for an already expired request even if the lock is free.
+func acquire(ctx context.Context) bool {
+	select {
+	case saveLock <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	if ctx.Err() != nil {
+		<-saveLock
+		return false
+	}
+	return true
+}
+
+// saveLocked runs the save with the lock held and releases the lock only when
+// the host command exits, even if the caller stops waiting at deadline.
+func saveLocked(ctx, deadline context.Context, run Runner) error {
 	done := make(chan error, 1)
 	go func() {
 		defer func() { <-saveLock }()
@@ -53,7 +93,7 @@ func SaveWithRunner(ctx context.Context, run Runner) error {
 	select {
 	case err := <-done:
 		return err
-	case <-waitCtx.Done():
+	case <-deadline.Done():
 		return errors.New(genericError)
 	}
 }

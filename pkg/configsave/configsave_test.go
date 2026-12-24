@@ -135,13 +135,16 @@ func TestSaveTimeoutKeepsLockUntilCommandExits(t *testing.T) {
 		return &exec.CommandResult{}, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		<-started
+		cancel()
+	}()
 	err := SaveWithRunner(ctx, slow)
 	if err == nil || err.Error() != genericError {
 		t.Fatalf("err = %v, want generic error", err)
 	}
-	<-started
 	if cmdCtx.Err() != nil {
 		t.Error("command context was cancelled on timeout")
 	}
@@ -164,7 +167,11 @@ func TestSaveTimeoutKeepsLockUntilCommandExits(t *testing.T) {
 	}
 
 	close(release)
-	<-finished
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("command did not finish")
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if err := SaveWithRunner(context.Background(), fakeRunner(&call{}, &exec.CommandResult{}, nil)); err == nil {
@@ -174,5 +181,49 @@ func TestSaveTimeoutKeepsLockUntilCommandExits(t *testing.T) {
 			t.Fatal("lock not released after command exited")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSaveAlreadyExpiredContextDoesNotRun(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 50; i++ {
+		called := false
+		err := SaveWithRunner(ctx, func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+			called = true
+			return &exec.CommandResult{}, nil
+		})
+		if err == nil || called {
+			t.Fatalf("err = %v, called = %v", err, called)
+		}
+	}
+}
+
+func TestApplyAndSaveOrderingAndLock(t *testing.T) {
+	var order []string
+	run := func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		order = append(order, "save")
+		return &exec.CommandResult{}, nil
+	}
+	err := applyAndSave(context.Background(), func() error {
+		order = append(order, "apply")
+		// The lock is held while the update is applied.
+		if len(saveLock) != 1 {
+			t.Error("save lock not held during apply")
+		}
+		return nil
+	}, run)
+	if err != nil || len(order) != 2 || order[0] != "apply" || order[1] != "save" {
+		t.Fatalf("err = %v, order = %v", err, order)
+	}
+
+	order = nil
+	want := errors.New("patch failed")
+	err = applyAndSave(context.Background(), func() error { return want }, run)
+	if err != want || len(order) != 0 {
+		t.Fatalf("err = %v, order = %v; want apply error and no save", err, order)
+	}
+	if len(saveLock) != 0 {
+		t.Error("save lock leaked after apply failure")
 	}
 }
