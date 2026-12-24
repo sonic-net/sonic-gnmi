@@ -6153,6 +6153,8 @@ func TestGNMINativeMultiNamespace(t *testing.T) {
 		return &dbus.Call{}
 	})
 	defer mock2.Reset()
+	mockSave := gomonkey.ApplyFuncReturn(configsave.Save, nil)
+	defer mockSave.Reset()
 	sdcfg.Init()
 	err := test_utils.SetupMultiNamespace()
 	if err != nil {
