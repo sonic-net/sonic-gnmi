@@ -179,6 +179,9 @@ func (srv *GNSIPathzServer) commitChanges() error {
 
 // Rotate implements the gNSI.pathz.Rotate RPC.
 func (srv *GNSIPathzServer) Rotate(stream pathz.Pathz_RotateServer) error {
+	if srv.config.ConfigDBPathz {
+		return status.Error(codes.FailedPrecondition, "CONFIG_DB is the active path authorization source")
+	}
 	log.V(2).Info("gNSI pathz Rotate RPC")
 	ctx := stream.Context()
 	ctx, err := authenticateFunc(srv.config, ctx, "gnoi", true)
