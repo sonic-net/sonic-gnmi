@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -95,7 +96,12 @@ func RunHostCommand(ctx context.Context, command string, args []string, opts *Ru
 		cmd.Env = append(cmd.Env, opts.Environment...)
 	}
 
-	// Do not block on output pipes held open by a child after the kill.
+	// nsenter forks the target command, so kill the whole process group on
+	// timeout and do not block on output pipes a child still holds open.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	cmd.WaitDelay = waitDelay
 
 	// Capture output

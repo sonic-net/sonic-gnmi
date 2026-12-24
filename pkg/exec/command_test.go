@@ -7,7 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -39,6 +41,17 @@ func TestCommandHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "helper failure")
 		os.Exit(23)
 	case "sleep":
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
+	case "fork":
+		child := exec.Command(os.Args[0], "-test.run=^TestCommandHelperProcess$", "--", "sleep")
+		child.Env = os.Environ()
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			os.Exit(3)
+		}
+		os.WriteFile(os.Getenv(commandHelperEnv+"_PID"), []byte(strconv.Itoa(child.Process.Pid)), 0600)
 		time.Sleep(10 * time.Second)
 		os.Exit(0)
 	default:
@@ -155,6 +168,40 @@ func TestRunHostCommandTimeout(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed >= time.Second {
 		t.Errorf("RunHostCommand() elapsed = %v, want less than 1s", elapsed)
+	}
+}
+
+func TestRunHostCommandTimeoutKillsForkedChild(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	t.Setenv(commandHelperEnv+"_PID", pidFile)
+	useCommandHelper(t, "fork")
+
+	start := time.Now()
+	result, err := RunHostCommand(context.Background(), "fork", nil, &RunHostCommandOptions{
+		Timeout: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("RunHostCommand() error = %v", err)
+	}
+	if result.Error == nil {
+		t.Fatal("RunHostCommand() command error = nil, want timeout error")
+	}
+	if elapsed := time.Since(start); elapsed >= 3*time.Second {
+		t.Errorf("RunHostCommand() elapsed = %v, want less than 3s", elapsed)
+	}
+
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("child pid not recorded: %v", err)
+	}
+	pid, _ := strconv.Atoi(string(data))
+	deadline := time.Now().Add(2 * time.Second)
+	for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if syscall.Kill(pid, 0) == nil {
+		syscall.Kill(pid, syscall.SIGKILL)
+		t.Error("forked child survived the timeout")
 	}
 }
 

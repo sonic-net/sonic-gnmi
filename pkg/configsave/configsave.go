@@ -30,7 +30,8 @@ func Save(ctx context.Context) error {
 }
 
 // SaveWithRunner runs "config save -y" using the given runner. Saves are
-// serialized; waiting for an earlier save is bounded by the save timeout.
+// serialized; waiting for an earlier save and the save itself share one
+// save-timeout deadline.
 // Failures return the first stderr line containing "Error", or a generic
 // message. Raw command output is never returned.
 func SaveWithRunner(ctx context.Context, run Runner) error {
@@ -43,7 +44,7 @@ func SaveWithRunner(ctx context.Context, run Runner) error {
 		return errors.New(genericError)
 	}
 
-	result, err := run(ctx, configCommand, []string{"save", "-y"}, &exec.RunHostCommandOptions{Timeout: saveTimeout})
+	result, err := run(waitCtx, configCommand, []string{"save", "-y"}, &exec.RunHostCommandOptions{Timeout: saveTimeout})
 	if err != nil {
 		return errors.New(genericError)
 	}
