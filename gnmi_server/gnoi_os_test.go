@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/agiledragon/gomonkey/v2"
 	ospb "github.com/openconfig/gnoi/os"
+	gnoios "github.com/sonic-net/sonic-gnmi/pkg/gnoi/os"
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"github.com/stretchr/testify/assert"
 	"google.golang.org/grpc"
@@ -27,39 +28,36 @@ import (
 
 // --- Mock Definitions ---
 
-// MockOSBackend is a mock implementation of the OSBackend interface for testing.
+// MockOSBackend is a mock implementation of the OSBackend interface for
+// testing. Without a function set it answers TransferReady and Validated.
 type MockOSBackend struct {
-	InstallOSFunc func(req string) (string, error)
+	PrepareInstallFunc func(ctx context.Context, version string) (*ospb.InstallResponse, error)
+	InstallImageFunc   func(ctx context.Context, version, imgPath string) (*ospb.InstallResponse, error)
 }
 
-// InstallOS implements the OSBackend interface.
-func (m *MockOSBackend) InstallOS(req string) (string, error) {
-	if m.InstallOSFunc != nil {
-		return m.InstallOSFunc(req)
+// PrepareInstall implements the OSBackend interface.
+func (m *MockOSBackend) PrepareInstall(ctx context.Context, version string) (*ospb.InstallResponse, error) {
+	if m.PrepareInstallFunc != nil {
+		return m.PrepareInstallFunc(ctx, version)
 	}
-	return "", errors.New("InstallOSFunc not implemented in mock")
+	return transferReadyResponse(), nil
 }
 
-// Global mock function responses for the backend
-var (
-	// mockTransferReadySuccess returns a TransferReady response JSON string.
-	mockTransferReadySuccess = func(req string) (string, error) {
-		resp := &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_TransferReady{},
-		}
-		respStr, _ := json.Marshal(resp)
-		return string(respStr), nil
+// InstallImage implements the OSBackend interface.
+func (m *MockOSBackend) InstallImage(ctx context.Context, version, imgPath string) (*ospb.InstallResponse, error) {
+	if m.InstallImageFunc != nil {
+		return m.InstallImageFunc(ctx, version, imgPath)
 	}
+	return validatedResponse(version), nil
+}
 
-	// mockTransferEndSuccess returns a Validated response JSON string.
-	mockTransferEndSuccess = func(req string) (string, error) {
-		resp := &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_Validated{},
-		}
-		respStr, _ := json.Marshal(resp)
-		return string(respStr), nil
-	}
-)
+func transferReadyResponse() *ospb.InstallResponse {
+	return &ospb.InstallResponse{Response: &ospb.InstallResponse_TransferReady{TransferReady: &ospb.TransferReady{}}}
+}
+
+func validatedResponse(version string) *ospb.InstallResponse {
+	return &ospb.InstallResponse{Response: &ospb.InstallResponse_Validated{Validated: &ospb.Validated{Version: version}}}
+}
 
 type fakeInstallServer struct {
 	ospb.OS_InstallServer
@@ -560,11 +558,9 @@ var testOSCases = []struct {
 	{
 		desc: "OSInstallFailsIfBackendErrorsOnTransferReady",
 		f: func(ctx context.Context, t *testing.T, sc ospb.OSClient, s *Server) {
-			// Patch the DBusOSBackend.InstallOS method
-			patch := gomonkey.ApplyMethod(reflect.TypeOf(&DBusOSBackend{}), "InstallOS",
-				func(_ *DBusOSBackend, req string) (string, error) {
-					// Return a gRPC status error here to simulate a backend failure.
-					return "", status.Errorf(codes.Unimplemented, "OS Install not supported")
+			patch := gomonkey.ApplyMethod(reflect.TypeOf(&gnoios.Installer{}), "PrepareInstall",
+				func(_ *gnoios.Installer, _ context.Context, _ string) (*ospb.InstallResponse, error) {
+					return nil, status.Errorf(codes.DeadlineExceeded, "OS Install request deadline exceeded")
 				})
 			defer patch.Reset()
 			// 1. Send TransferRequest to the server.
@@ -589,18 +585,19 @@ var testOSCases = []struct {
 				t.Fatal("Expected a gRPC error, but received a nil error.")
 			}
 			st, ok := status.FromError(err)
-			if !ok || st.Code() != codes.Unimplemented {
-				t.Fatalf("Expected Unimplemented, got: %v", err)
+			if !ok || st.Code() != codes.DeadlineExceeded {
+				t.Fatalf("Expected DeadlineExceeded, got: %v", err)
 			}
 		},
 	},
 	{
-		desc: "OSInstallFailsOnBadTransferReadyJSON",
+		desc: "OSInstallFailsIfBackendRejectsTransferRequest",
 		f: func(ctx context.Context, t *testing.T, sc ospb.OSClient, s *Server) {
-			// Patch the DBusOSBackend.InstallOS method to return bad JSON.
-			patch := gomonkey.ApplyMethod(reflect.TypeOf(&DBusOSBackend{}), "InstallOS",
-				func(_ *DBusOSBackend, req string) (string, error) {
-					return "{bad-json", nil
+			patch := gomonkey.ApplyMethod(reflect.TypeOf(&gnoios.Installer{}), "PrepareInstall",
+				func(_ *gnoios.Installer, _ context.Context, _ string) (*ospb.InstallResponse, error) {
+					return &ospb.InstallResponse{Response: &ospb.InstallResponse_InstallError{
+						InstallError: &ospb.InstallError{Type: ospb.InstallError_PARSE_FAIL},
+					}}, nil
 				})
 			defer patch.Reset()
 			// 1. Send TransferRequest to the server.
@@ -622,10 +619,11 @@ var testOSCases = []struct {
 				t.Fatalf("Expected a response, but received gRPC error: %v", err)
 			}
 			// 3. Assert that the received response is an InstallError.
-			instErr := resp.GetInstallError()
-			if instErr == nil {
-				t.Fatal("Expected an InstallError, but got a nil response.")
+			if resp.GetInstallError().GetType() != ospb.InstallError_PARSE_FAIL {
+				t.Fatalf("Expected a PARSE_FAIL InstallError, got: %v", resp)
 			}
+			_, err = stream.Recv()
+			testError(err, codes.Aborted, "Failed to process TransferRequest.", t)
 		},
 	},
 	{
@@ -683,31 +681,18 @@ var testOSCases = []struct {
 	},
 }
 
-// Helper function to patch the DBusOSBackend for a full successful stream flow.
+// applyFullStreamSuccessPatch makes the server's Installer answer
+// TransferReady and Validated.
 func applyFullStreamSuccessPatch(t *testing.T) *gomonkey.Patches {
 	patches := gomonkey.NewPatches()
-
-	// InstallOS is called twice: once for TransferRequest (needs TransferReady)
-	// and once for TransferEnd (needs Validated).
-	callCount := 0
-	patches.ApplyMethod(reflect.TypeOf(&DBusOSBackend{}), "InstallOS",
-		func(_ *DBusOSBackend, req string) (string, error) {
-			callCount++
-			if callCount == 1 { // First call: TransferRequest
-				if !strings.Contains(req, `"transferRequest"`) {
-					t.Fatalf("Expected TransferRequest on first InstallOS call, got: %s", req)
-				}
-				return mockTransferReadySuccess(req)
-			}
-			if callCount == 2 { // Second call: TransferEnd
-				if !strings.Contains(req, `"transferEnd"`) {
-					t.Fatalf("Expected TransferEnd on second InstallOS call, got: %s", req)
-				}
-				return mockTransferEndSuccess(req)
-			}
-			return "", fmt.Errorf("InstallOS called unexpected number of times (%d)", callCount)
-		},
-	)
+	patches.ApplyMethod(reflect.TypeOf(&gnoios.Installer{}), "PrepareInstall",
+		func(_ *gnoios.Installer, _ context.Context, _ string) (*ospb.InstallResponse, error) {
+			return transferReadyResponse(), nil
+		})
+	patches.ApplyMethod(reflect.TypeOf(&gnoios.Installer{}), "InstallImage",
+		func(_ *gnoios.Installer, _ context.Context, version, _ string) (*ospb.InstallResponse, error) {
+			return validatedResponse(version), nil
+		})
 	return patches
 }
 
@@ -764,7 +749,7 @@ func newTestOSServer() *OSServer {
 				ImgDir: "/tmp", // Mock directory path
 			},
 		},
-		backend: &MockOSBackend{InstallOSFunc: mockTransferReadySuccess},
+		backend: &MockOSBackend{},
 		ImgDir:  "/tmp",
 	}
 }
@@ -987,165 +972,111 @@ func TestProcessTransferContent_CloseError(t *testing.T) {
 	}
 }
 
-func TestProcessTransferReq_MarshalError(t *testing.T) {
-	mockReq := &ospb.InstallRequest{
-		Request: &ospb.InstallRequest_TransferRequest{
-			TransferRequest: &ospb.TransferRequest{
-				Version: "1.0.0",
-			},
-		},
-	}
-
-	// Define the mock return values.
-	// The first nil is for the []byte, the second value is the error.
-	outputs := []gomonkey.OutputCell{
-		{Values: gomonkey.Params{nil, fmt.Errorf("mock marshal error")}},
-	}
-
-	// Patch the json.Marshal function.
-	patches := gomonkey.ApplyFuncSeq(json.Marshal, outputs)
-	defer patches.Reset()
-
-	srv := newTestOSServer()
-	resp := srv.processTransferReq(mockReq)
-
-	installError := resp.GetInstallError()
-	if installError == nil {
-		t.Fatalf("Expected an InstallError, but got nil")
-	}
-
-	expectedDetail := "Failed to marshal TransferReady JSON: err: mock marshal error"
-	if !strings.Contains(installError.GetDetail(), expectedDetail) {
-		t.Errorf("Expected detail to contain '%s', but got '%s'", expectedDetail, installError.GetDetail())
-	}
-}
-
-func TestProcessTransferReq_GenericError(t *testing.T) {
-	// 1. Create a valid request to pass initial checks
+func TestProcessTransferReq_BackendError(t *testing.T) {
 	req := &ospb.InstallRequest{
 		Request: &ospb.InstallRequest_TransferRequest{
-			TransferRequest: &ospb.TransferRequest{
-				Version: "1.0.0",
+			TransferRequest: &ospb.TransferRequest{Version: "1.0.0"},
+		},
+	}
+	backendErr := status.Error(codes.Canceled, "OS Install request canceled")
+	srv := &OSServer{
+		backend: &MockOSBackend{
+			PrepareInstallFunc: func(_ context.Context, version string) (*ospb.InstallResponse, error) {
+				if version != "1.0.0" {
+					t.Errorf("PrepareInstall version = %q, want 1.0.0", version)
+				}
+				return nil, backendErr
 			},
 		},
 	}
 
-	// 2. Create the mock OSServer with the mocked backend
-	mockSrv := &OSServer{
-		backend: &MockOSBackend{
-			InstallOSFunc: func(req string) (string, error) {
-				return "", fmt.Errorf("this is a generic backend error")
+	resp, err := srv.processTransferReq(context.Background(), req)
+	if resp != nil || err != backendErr {
+		t.Fatalf("processTransferReq() = %v, %v; want nil, %v", resp, err, backendErr)
+	}
+}
+
+// installThroughTransferEnd runs an Install that transfers data for version
+// and ends it, with backend answering the TransferEnd.
+func installThroughTransferEnd(t *testing.T, version, data string, backend *MockOSBackend) (*OSServer, *fakeInstallServer, error) {
+	t.Helper()
+	patches := gomonkey.ApplyFuncReturn(authenticate, nil, nil)
+	t.Cleanup(patches.Reset)
+	stubImgDirFreeSpace(t, 11<<30)
+	imgDir := t.TempDir()
+	osSrv := &OSServer{
+		Server:  &Server{config: &Config{ImgDir: imgDir}},
+		backend: backend,
+		ImgDir:  imgDir,
+	}
+	stream := &fakeInstallServer{sendFailAt: -1, recvQueue: []*ospb.InstallRequest{
+		transferRequest(version, 0), transferContent(data), transferEnd(),
+	}}
+	return osSrv, stream, osSrv.Install(stream)
+}
+
+func TestInstall_InstallsTransferredImage(t *testing.T) {
+	var gotVersion, gotPath, gotData string
+	osSrv, stream, err := installThroughTransferEnd(t, "SONiC-OS-1.0", "image data", &MockOSBackend{
+		InstallImageFunc: func(_ context.Context, version, imgPath string) (*ospb.InstallResponse, error) {
+			gotVersion, gotPath = version, imgPath
+			data, err := os.ReadFile(imgPath)
+			if err != nil {
+				t.Errorf("Reading the transferred image: %v", err)
+			}
+			gotData = string(data)
+			return validatedResponse("SONiC-OS-1.0.1"), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Install() error = %v", err)
+	}
+	imgPath := osSrv.getVersionPath("SONiC-OS-1.0")
+	if gotVersion != "SONiC-OS-1.0" || gotPath != imgPath || gotData != "image data" {
+		t.Errorf("InstallImage(%q, %q) read %q; want (%q, %q) reading %q",
+			gotVersion, gotPath, gotData, "SONiC-OS-1.0", imgPath, "image data")
+	}
+	last := stream.sent[len(stream.sent)-1]
+	if last.GetValidated().GetVersion() != "SONiC-OS-1.0.1" {
+		t.Errorf("Expected Validated with the backend's version, got %v", last)
+	}
+	if _, err := os.Stat(imgPath); !os.IsNotExist(err) {
+		t.Errorf("Expected the transferred image to be removed, stat err=%v", err)
+	}
+}
+
+func TestInstall_InstallImageFails(t *testing.T) {
+	t.Run("InstallError", func(t *testing.T) {
+		osSrv, stream, err := installThroughTransferEnd(t, "SONiC-OS-1.0", "image data", &MockOSBackend{
+			InstallImageFunc: func(context.Context, string, string) (*ospb.InstallResponse, error) {
+				return &ospb.InstallResponse{Response: &ospb.InstallResponse_InstallError{
+					InstallError: &ospb.InstallError{Type: ospb.InstallError_INCOMPATIBLE},
+				}}, nil
 			},
-		},
-	}
+		})
+		testError(err, codes.Aborted, "Failed to process TransferEnd.", t)
+		if last := stream.sent[len(stream.sent)-1]; last.GetInstallError().GetType() != ospb.InstallError_INCOMPATIBLE {
+			t.Errorf("Expected the INCOMPATIBLE InstallError to be sent, got %v", last)
+		}
+		if _, err := os.Stat(osSrv.getVersionPath("SONiC-OS-1.0")); !os.IsNotExist(err) {
+			t.Errorf("Expected the transferred image to be removed, stat err=%v", err)
+		}
+	})
 
-	// 3. Call the function under test
-	resp := mockSrv.processTransferReq(req)
-
-	// 4. Assert that the response contains the expected error detail.
-	installError := resp.GetInstallError()
-	if installError == nil {
-		t.Fatalf("Expected an InstallError response, but got nil")
-	}
-
-	expectedDetail := "Error in TransferReady response: err: this is a generic backend error"
-	if !strings.Contains(installError.GetDetail(), expectedDetail) {
-		t.Errorf("Expected response detail to contain '%s', but got '%s'", expectedDetail, installError.GetDetail())
-	}
-}
-
-func TestProcessTransferEnd_UnmarshalError(t *testing.T) {
-	// Create a mock function for InstallOS that returns bad JSON.
-	mockInstallOS := func(req string) (string, error) {
-		return `{"status": "this is not a valid InstallResponse proto"}`, nil
-	}
-
-	// Create the necessary structs to run the test.
-	srv := &OSServer{
-		backend: &MockOSBackend{
-			InstallOSFunc: mockInstallOS,
-		},
-	}
-
-	// Call the function under test.
-	req := &ospb.InstallRequest{}
-	resp := srv.processTransferEnd(req)
-
-	// Assert the result.
-	if resp == nil {
-		t.Fatal("Expected a non-nil response, but got nil")
-	}
-
-	// Assert that the response is an InstallError.
-	installError := resp.GetInstallError()
-	if installError == nil {
-		t.Errorf("Expected response to be an InstallError, but got a different response type: %T", resp.Response)
-	}
-
-	// Assert that the error detail contains the expected substring.
-	expectedErrMsg := "Failed to unmarshal TransferEnd JSON"
-	if !strings.Contains(resp.GetInstallError().GetDetail(), expectedErrMsg) {
-		t.Errorf("Expected error message to contain '%s', but got '%s'", expectedErrMsg, resp.GetInstallError().GetDetail())
-	}
-}
-
-func TestProcessTransferEnd_MarshalError(t *testing.T) {
-	// 1. Create a valid request to pass to the function under test.
-	mockReq := &ospb.InstallRequest{}
-
-	// Define the mock return values.
-	// The first nil is for the []byte, the second value is the error.
-	outputs := []gomonkey.OutputCell{
-		{Values: gomonkey.Params{nil, fmt.Errorf("mock marshal error")}},
-	}
-
-	// Patch the json.Marshal function.
-	patches := gomonkey.ApplyFuncSeq(json.Marshal, outputs)
-	defer patches.Reset() // Un-patch the function after the test.
-
-	// 3. Create a mock server and call the function under test.
-	srv := newTestOSServer()
-	resp := srv.processTransferEnd(mockReq)
-
-	// 4. Assert the result to verify the error path was taken.
-	installError := resp.GetInstallError()
-	if installError == nil {
-		t.Fatalf("Expected an InstallError, but got nil")
-	}
-
-	expectedDetail := "Failed to marshal TransferEnd JSON: err: mock marshal error"
-	if !strings.Contains(installError.GetDetail(), expectedDetail) {
-		t.Errorf("Expected detail to contain '%s', but got '%s'", expectedDetail, installError.GetDetail())
-	}
-}
-
-func TestProcessTransferEnd_BackendError(t *testing.T) {
-	// Create a mock OSConfig that returns an error.
-	mockBackend := &MockOSBackend{
-		InstallOSFunc: func(req string) (string, error) {
-			return "", fmt.Errorf("this is a backend error")
-		},
-	}
-
-	// Create a mock server with the mock OSBackend.
-	srv := &OSServer{
-		backend: mockBackend,
-	}
-
-	// Call the function under test with a valid request.
-	req := &ospb.InstallRequest{}
-	resp := srv.processTransferEnd(req)
-
-	// Assert that the function returned the correct error response.
-	installError := resp.GetInstallError()
-	if installError == nil {
-		t.Fatalf("Expected an InstallError, but got nil")
-	}
-
-	expectedDetail := "Error in TransferEnd response: err: this is a backend error"
-	if !strings.Contains(installError.GetDetail(), expectedDetail) {
-		t.Errorf("Expected detail to contain '%s', but got '%s'", expectedDetail, installError.GetDetail())
-	}
+	t.Run("request canceled", func(t *testing.T) {
+		osSrv, stream, err := installThroughTransferEnd(t, "SONiC-OS-1.0", "image data", &MockOSBackend{
+			InstallImageFunc: func(context.Context, string, string) (*ospb.InstallResponse, error) {
+				return nil, status.Error(codes.Canceled, "OS Install request canceled")
+			},
+		})
+		testError(err, codes.Canceled, "OS Install request canceled", t)
+		if last := stream.sent[len(stream.sent)-1]; last.GetTransferProgress() == nil {
+			t.Errorf("Expected no response after the TransferProgress, got %v", last)
+		}
+		if _, err := os.Stat(osSrv.getVersionPath("SONiC-OS-1.0")); !os.IsNotExist(err) {
+			t.Errorf("Expected the transferred image to be removed, stat err=%v", err)
+		}
+	})
 }
 
 func TestRemoveIncompleteTrf_RemoveFails(t *testing.T) {
@@ -1260,14 +1191,9 @@ func TestInstall_AlreadyInstalledVersion(t *testing.T) {
 	backendCalls := 0
 	osSrv := &OSServer{
 		Server: &Server{config: &Config{ImgDir: "/tmp"}},
-		backend: &MockOSBackend{InstallOSFunc: func(req string) (string, error) {
+		backend: &MockOSBackend{PrepareInstallFunc: func(_ context.Context, version string) (*ospb.InstallResponse, error) {
 			backendCalls++
-			respStr, err := json.Marshal(&ospb.InstallResponse{
-				Response: &ospb.InstallResponse_Validated{
-					Validated: &ospb.Validated{Version: "SONiC-OS-installed"},
-				},
-			})
-			return string(respStr), err
+			return validatedResponse(version), nil
 		}},
 		ImgDir: "/tmp",
 	}
@@ -1313,7 +1239,7 @@ func TestInstall_SendErrorOnTransferReady(t *testing.T) {
 
 	osSrv := &OSServer{
 		Server:  &Server{config: &Config{}},
-		backend: &MockOSBackend{InstallOSFunc: mockTransferReadySuccess},
+		backend: &MockOSBackend{},
 	}
 
 	fakeStream := &fakeInstallServer{
@@ -1352,7 +1278,7 @@ func TestInstall_RecvErrorDuringTransferContent(t *testing.T) {
 
 	osSrv := &OSServer{
 		Server:  &Server{config: &Config{ImgDir: "/tmp"}},
-		backend: &MockOSBackend{InstallOSFunc: mockTransferReadySuccess},
+		backend: &MockOSBackend{},
 		ImgDir:  "/tmp",
 	}
 
@@ -1391,29 +1317,9 @@ func TestInstall_SendErrorOnTransferEnd(t *testing.T) {
 	})
 
 	osSrv := &OSServer{
-		Server: &Server{config: &Config{ImgDir: "/tmp"}},
-		backend: &MockOSBackend{
-			InstallOSFunc: func(req string) (string, error) {
-				// Return TransferReady for TransferRequest, Validated for TransferEnd
-				var installReq ospb.InstallRequest
-				if err := json.Unmarshal([]byte(req), &installReq); err != nil {
-					return "", err
-				}
-				if installReq.GetTransferRequest() != nil {
-					resp := &ospb.InstallResponse{
-						Response: &ospb.InstallResponse_TransferReady{},
-					}
-					respStr, _ := json.Marshal(resp)
-					return string(respStr), nil
-				}
-				resp := &ospb.InstallResponse{
-					Response: &ospb.InstallResponse_Validated{},
-				}
-				respStr, _ := json.Marshal(resp)
-				return string(respStr), nil
-			},
-		},
-		ImgDir: "/tmp",
+		Server:  &Server{config: &Config{ImgDir: "/tmp"}},
+		backend: &MockOSBackend{},
+		ImgDir:  "/tmp",
 	}
 
 	fakeStream := &fakeInstallServer{
@@ -1457,14 +1363,6 @@ func TestInstall_SendErrorAfterTransferContent(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	// Build a valid TransferReady JSON for the backend response
-	readyResp := &ospb.InstallResponse{
-		Response: &ospb.InstallResponse_TransferReady{
-			TransferReady: &ospb.TransferReady{},
-		},
-	}
-	readyJSON, _ := json.Marshal(readyResp)
-
 	fakeStream := &fakeInstallServer{
 		recvQueue: []*ospb.InstallRequest{
 			{Request: &ospb.InstallRequest_TransferRequest{
@@ -1479,12 +1377,8 @@ func TestInstall_SendErrorAfterTransferContent(t *testing.T) {
 	}
 
 	osSrv := &OSServer{
-		Server: &Server{config: &Config{ImgDir: tmpDir}},
-		backend: &MockOSBackend{
-			InstallOSFunc: func(req string) (string, error) {
-				return string(readyJSON), nil
-			},
-		},
+		Server:  &Server{config: &Config{ImgDir: tmpDir}},
+		backend: &MockOSBackend{},
 	}
 
 	err = osSrv.Install(fakeStream)
@@ -1504,7 +1398,7 @@ func newSizeTestOSServer(t *testing.T) *OSServer {
 	imgDir := t.TempDir()
 	return &OSServer{
 		Server:  &Server{config: &Config{ImgDir: imgDir}},
-		backend: &MockOSBackend{InstallOSFunc: mockTransferReadySuccess},
+		backend: &MockOSBackend{},
 		ImgDir:  imgDir,
 	}
 }

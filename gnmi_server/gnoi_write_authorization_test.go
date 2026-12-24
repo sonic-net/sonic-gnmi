@@ -19,7 +19,6 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 type writeAuthorizationPutStream struct {
@@ -59,16 +58,14 @@ type writeAuthorizationOSBackend struct {
 	calls int
 }
 
-func (b *writeAuthorizationOSBackend) InstallOS(string) (string, error) {
+func (b *writeAuthorizationOSBackend) PrepareInstall(context.Context, string) (*ospb.InstallResponse, error) {
 	b.calls++
-	resp := &ospb.InstallResponse{}
-	if b.calls == 1 {
-		resp.Response = &ospb.InstallResponse_TransferReady{}
-	} else {
-		resp.Response = &ospb.InstallResponse_Validated{}
-	}
-	data, err := protojson.Marshal(resp)
-	return string(data), err
+	return &ospb.InstallResponse{Response: &ospb.InstallResponse_TransferReady{}}, nil
+}
+
+func (b *writeAuthorizationOSBackend) InstallImage(context.Context, string, string) (*ospb.InstallResponse, error) {
+	b.calls++
+	return &ospb.InstallResponse{Response: &ospb.InstallResponse_Validated{}}, nil
 }
 
 type writeAuthorizationFactoryResetBackend struct {

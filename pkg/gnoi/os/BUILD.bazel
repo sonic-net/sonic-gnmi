@@ -5,6 +5,7 @@ go_library(
     name = "os",
     srcs = [
         "activate.go",
+        "install.go",
         "os.go",
     ],
     importpath = "github.com/sonic-net/sonic-gnmi/pkg/gnoi/os",
@@ -22,6 +23,7 @@ go_test(
     name = "os_test",
     srcs = [
         "activate_test.go",
+        "install_test.go",
         "os_monkey_test.go",
         "os_test.go",
     ],

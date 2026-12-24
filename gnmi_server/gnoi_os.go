@@ -9,7 +9,6 @@ import (
 	gnoios "github.com/sonic-net/sonic-gnmi/pkg/gnoi/os"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	json "google.golang.org/protobuf/encoding/protojson"
 	"io"
 	"os"
 	"path/filepath"
@@ -65,10 +64,10 @@ func checkImgDirSpace(dir string, size uint64) *ospb.InstallResponse {
 	return nil
 }
 
-func (srv *OSServer) processTransferReq(req *ospb.InstallRequest) *ospb.InstallResponse {
+func (srv *OSServer) processTransferReq(ctx context.Context, req *ospb.InstallRequest) (*ospb.InstallResponse, error) {
 	log.Infof("processTransferReq: %v", req)
-	transferReq := req.GetTransferRequest()
-	if transferReq.GetVersion() == "" {
+	version := req.GetTransferRequest().GetVersion()
+	if version == "" {
 		log.Errorf("processTransferReq: TransferRequest must contain a valid OS version.")
 		return &ospb.InstallResponse{
 			Response: &ospb.InstallResponse_InstallError{
@@ -77,96 +76,9 @@ func (srv *OSServer) processTransferReq(req *ospb.InstallRequest) *ospb.InstallR
 					Detail: "TransferRequest must contain a valid OS version.",
 				},
 			},
-		}
+		}, nil
 	}
-	// Front end marshals the request, and sends to the sonic-host-service.
-	// Back end is expected to return the response in JSON format.
-	reqStr, err := json.Marshal(req)
-	if err != nil {
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Failed to marshal TransferReady JSON: err: %v, req: %v, reqStr: %v", err, req, reqStr),
-				},
-			},
-		}
-
-	}
-	respStr, err := srv.backend.InstallOS(string(reqStr))
-	log.Infof("processTransferReq: Backend response %s", respStr)
-	if err != nil {
-		// Convert the generic error to a gRPC status object
-		st, ok := status.FromError(err)
-		if ok && st.Code() == codes.Unimplemented {
-			log.Errorf("processTransferReq: Backend returned OS unimplemented error.")
-			return nil // signal caller to return codes.Unimplemented
-		}
-		log.Errorf("processTransferReq: Error in processing install from backend")
-		// Fallback to returning a detailed InstallError for other types of errors
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Error in TransferReady response: err: %v, reqStr: %v, respStr: %v", err, reqStr, respStr),
-				},
-			},
-		}
-	}
-
-	resp := &ospb.InstallResponse{}
-	if err := json.Unmarshal([]byte(respStr), resp); err != nil {
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Failed to unmarshal TransferReady JSON: err: %v, respStr: %v", err, respStr),
-				},
-			},
-		}
-
-	}
-	log.Infof("processTransferReq: complete.")
-	return resp
-}
-func (srv *OSServer) processTransferEnd(req *ospb.InstallRequest) *ospb.InstallResponse {
-	// Front end marshals the request, and sends to the sonic-host-service.
-	// Back end is expected to return the response in JSON format.
-
-	log.Infof("processTransferEnd: %v", req)
-	reqStr, err := json.Marshal(req)
-	if err != nil {
-		log.Errorf("Failed to marshal TransferEnd JSON: err: %v, req: %v, reqStr: %v", err, req, reqStr)
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Failed to marshal TransferEnd JSON: err: %v, req: %v, reqStr: %v", err, req, reqStr),
-				},
-			},
-		}
-	}
-	respStr, err := srv.backend.InstallOS(string(reqStr))
-	log.Infof("processTransferEnd: Backend response %s", respStr)
-	if err != nil {
-		log.Errorf("Received error from OSServer.TransferEnd: err: %v, reqStr: %v, respStr: %v", err, reqStr, respStr)
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Error in TransferEnd response: err: %v, reqStr: %v, respStr: %v", err, reqStr, respStr),
-				},
-			},
-		}
-	}
-	resp := &ospb.InstallResponse{}
-	if err := json.Unmarshal([]byte(respStr), resp); err != nil {
-		return &ospb.InstallResponse{
-			Response: &ospb.InstallResponse_InstallError{
-				InstallError: &ospb.InstallError{
-					Detail: fmt.Sprintf("Failed to unmarshal TransferEnd JSON: err: %v, respStr: %v", err, respStr),
-				},
-			},
-		}
-
-	}
-	log.Infof("processTransferEnd: complete.")
-	return resp
+	return srv.backend.PrepareInstall(ctx, version)
 }
 
 // processTransferContent appends transferContent to imgPath, which already
@@ -344,13 +256,12 @@ func (srv *OSServer) Install(stream ospb.OS_InstallServer) error {
 		err = status.Errorf(codes.InvalidArgument, "Expected TransferRequest.")
 		return err
 	}
-	resp := srv.processTransferReq(req)
-	log.Infof("Install: Response received %v", resp)
-
-	if resp == nil {
-		log.Errorf("Install: TransferReady not received. Returning OS Unimplemented (backend not supported)")
-		return status.Errorf(codes.Unimplemented, "OS Install not supported")
+	resp, err := srv.processTransferReq(ctx, req)
+	if err != nil {
+		log.Errorf("Install: Failed to process TransferRequest: %v", err)
+		return err
 	}
+	log.Infof("Install: Response received %v", resp)
 	if size := transferReq.GetPackageSize(); size > 0 && resp.GetTransferReady() != nil {
 		if tooLarge := checkImgDirSpace(srv.ImgDir, size); tooLarge != nil {
 			log.Errorf("Install: package_size rejected: %s", tooLarge.GetInstallError().GetDetail())
@@ -444,7 +355,11 @@ func (srv *OSServer) Install(stream ospb.OS_InstallServer) error {
 		return err
 	}
 	log.Infof("Install: Received TransferEnd")
-	resp = srv.processTransferEnd(req)
+	resp, err = srv.backend.InstallImage(ctx, transferReq.GetVersion(), imgPath)
+	if err != nil {
+		log.Errorf("Install: Failed to install %s: %v", imgPath, err)
+		return err
+	}
 	log.Infof("Install: Response received %v", resp)
 	if resp != nil {
 		if err := stream.Send(resp); err != nil {
