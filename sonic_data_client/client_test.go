@@ -19,6 +19,7 @@ import (
 	"github.com/google/gnxi/utils/xpath"
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/redis/go-redis/v9"
+	"github.com/sonic-net/sonic-gnmi/pkg/configsave"
 	spb "github.com/sonic-net/sonic-gnmi/proto"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
@@ -179,6 +180,74 @@ func (s *checkpointService) CreateCheckPoint(path string) error {
 func (s *checkpointService) DeleteCheckPoint(path string) error {
 	s.deleted = path
 	return nil
+}
+
+// gcuService reports a fixed result for the GCU D-Bus writes.
+type gcuService struct {
+	ssc.FakeClient
+	err error
+}
+
+func (s *gcuService) ApplyPatchDb(string) error  { return s.err }
+func (s *gcuService) ConfigReplace(string) error { return s.err }
+
+// Each Set path saves once after a successful D-Bus write and never after a
+// failed one.
+func TestSetPathsSaveAfterDbusWrite(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SONIC_GNMI_CHECKPOINT_DIR", dir)
+	checkpoint := []byte(`{"TEST_TABLE":{"key":{"field":"sentinel"}}}`)
+	if err := os.WriteFile(filepath.Join(dir, "config.cp.json"), checkpoint, 0644); err != nil {
+		t.Fatal(err)
+	}
+	prefix := &gnmipb.Path{Origin: "sonic-db"}
+	update := []*gnmipb.Update{{
+		Path: &gnmipb.Path{Elem: []*gnmipb.PathElem{
+			{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "TEST_TABLE"}, {Name: "key"}, {Name: "field"},
+		}},
+		Val: &gnmipb.TypedValue{Value: &gnmipb.TypedValue_JsonIetfVal{JsonIetfVal: []byte(`"new"`)}},
+	}}
+	replace := []*gnmipb.Update{{
+		Path: &gnmipb.Path{},
+		Val:  &gnmipb.TypedValue{Value: &gnmipb.TypedValue_JsonIetfVal{JsonIetfVal: []byte(`{}`)}},
+	}}
+	paths := map[string]func(c *MixedDbClient) error{
+		"incremental": func(c *MixedDbClient) error { return c.SetIncrementalConfig(nil, nil, update) },
+		"replace":     func(c *MixedDbClient) error { return c.ReplaceFullConfig(nil, replace, nil) },
+	}
+	for name, set := range paths {
+		for _, dbusErr := range []error{nil, errors.New("dbus failed")} {
+			t.Run(fmt.Sprintf("%s/err=%v", name, dbusErr), func(t *testing.T) {
+				service := &gcuService{err: dbusErr}
+				patches := gomonkey.ApplyFunc(ssc.NewDbusClient, func() (ssc.Service, error) {
+					return service, nil
+				})
+				defer patches.Reset()
+				patches.ApplyFunc(sdcfg.CheckDbMultiNamespace, func() (bool, error) {
+					return false, nil
+				})
+				saves := 0
+				patches.ApplyFunc(configsave.Save, func(context.Context) error {
+					saves++
+					return nil
+				})
+
+				err := set(&MixedDbClient{origin: "sonic-db", prefix: prefix})
+				wantSaves := 1
+				if dbusErr != nil {
+					wantSaves = 0
+					if err != dbusErr {
+						t.Fatalf("error = %v, want %v", err, dbusErr)
+					}
+				} else if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if saves != wantSaves {
+					t.Fatalf("saves = %d, want %d", saves, wantSaves)
+				}
+			})
+		}
+	}
 }
 
 func TestCheckPointPath(t *testing.T) {

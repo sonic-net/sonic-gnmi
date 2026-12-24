@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sonic-net/sonic-gnmi/pkg/exec"
@@ -32,7 +33,6 @@ const (
 // Pauses used while waiting on systemd and journald; variables for tests.
 var (
 	busyRetryDelay    = 250 * time.Millisecond
-	busyRetryWindow   = saveTimeout
 	journalRetryDelay = 200 * time.Millisecond
 	journalAttempts   = 5
 )
@@ -84,25 +84,30 @@ func acquire(ctx context.Context) bool {
 // saveLocked runs the save with the lock held and releases the lock only when
 // the host command exits, even if the caller stops waiting at deadline.
 func saveLocked(ctx, deadline context.Context, run Runner) error {
+	var backingOff atomic.Bool
 	done := make(chan error, 1)
 	go func() {
 		var once sync.Once
 		release := func() { once.Do(func() { <-saveLock }) }
 		defer release()
-		done <- runSave(context.WithoutCancel(ctx), deadline, run, release)
+		done <- runSave(context.WithoutCancel(ctx), deadline, run, release, &backingOff)
 	}()
 	select {
 	case err := <-done:
 		return err
 	case <-deadline.Done():
+		// No writer started if the worker is only waiting out a busy unit.
+		if backingOff.Load() {
+			return errors.New(busyError)
+		}
 		return errors.New(genericError)
 	}
 }
 
 // runSave starts the unit and waits for it. It calls release as soon as the
-// writer has exited, before reading diagnostics. Retries stop when deadline
-// ends, but a start already in flight is left to finish.
-func runSave(ctx, deadline context.Context, run Runner, release func()) error {
+// writer has exited, before reading diagnostics. The deadline is checked
+// before every start, but a start already handed to the runner finishes.
+func runSave(ctx, deadline context.Context, run Runner, release func(), backingOff *atomic.Bool) error {
 	runID, err := newRunID()
 	if err != nil {
 		return errors.New(genericError)
@@ -120,8 +125,15 @@ func runSave(ctx, deadline context.Context, run Runner, release func()) error {
 		"-p", "SyslogIdentifier=" + ident,
 		configCommand, "save", "-y",
 	}
-	start := time.Now()
+	started := false
 	for {
+		if deadline.Err() != nil {
+			if started {
+				return errors.New(busyError)
+			}
+			return errors.New(genericError)
+		}
+		started = true
 		result, err := run(ctx, systemdRun, args, opts)
 		if err != nil {
 			return errors.New(genericError)
@@ -131,10 +143,11 @@ func runSave(ctx, deadline context.Context, run Runner, release func()) error {
 		}
 		if !isBusy(result.Stderr) {
 			release()
-			return errors.New(failureMessage(readJournal(ctx, run, ident)))
+			return errors.New(failureMessage(readJournal(deadline, run, ident)))
 		}
 		// The previous unit may have exited but not been unloaded yet.
-		if time.Since(start)+busyRetryDelay >= busyRetryWindow {
+		backingOff.Store(true)
+		if dl, ok := deadline.Deadline(); ok && time.Now().Add(busyRetryDelay).After(dl) {
 			return errors.New(busyError)
 		}
 		select {
@@ -142,24 +155,35 @@ func runSave(ctx, deadline context.Context, run Runner, release func()) error {
 			return errors.New(busyError)
 		case <-time.After(busyRetryDelay):
 		}
+		backingOff.Store(false)
 	}
 }
 
 // readJournal returns the output of this run only, found by its unique syslog
 // identifier. Journald can lag behind the unit exit, so it waits a bounded
-// time for an "Error" line. It returns what it found, or "" if the journal
-// cannot be read.
+// time for an "Error" line. ctx stops the lookup. It returns what it found,
+// or "" if the journal cannot be read.
 func readJournal(ctx context.Context, run Runner, ident string) string {
 	// Only the mount namespace is needed. nsenter forks when entering a PID
 	// namespace, and a timeout would then leave journalctl running.
 	opts := &exec.RunHostCommandOptions{Timeout: journalTimeout, Namespaces: []string{"mount"}}
+	// The tag is sender-supplied, so also require journald's trusted fields:
+	// root-owned output from a service stream.
+	args := []string{"SYSLOG_IDENTIFIER=" + ident, "_UID=0", "_TRANSPORT=stdout", "-o", "cat", "--no-pager"}
 	out := ""
 	for i := 0; i < journalAttempts; i++ {
 		if i > 0 {
-			time.Sleep(journalRetryDelay)
+			select {
+			case <-ctx.Done():
+				return out
+			case <-time.After(journalRetryDelay):
+			}
 		}
-		result, err := run(ctx, journalctl, []string{"SYSLOG_IDENTIFIER=" + ident, "-o", "cat", "--no-pager"}, opts)
-		if err != nil || result == nil || result.ExitCode != 0 {
+		if ctx.Err() != nil {
+			return out
+		}
+		result, err := run(ctx, journalctl, args, opts)
+		if err != nil || result == nil || result.Error != nil || result.ExitCode != 0 {
 			continue
 		}
 		out = result.Stdout

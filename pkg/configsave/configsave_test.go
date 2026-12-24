@@ -232,7 +232,7 @@ func TestSaveFailureReadsOnlyThisRunsJournal(t *testing.T) {
 		t.Fatalf("calls = %d, want 2", len(calls))
 	}
 	id := strings.TrimPrefix(calls[0].args[12], "SyslogIdentifier=")
-	want := []string{"SYSLOG_IDENTIFIER=" + id, "-o", "cat", "--no-pager"}
+	want := []string{"SYSLOG_IDENTIFIER=" + id, "_UID=0", "_TRANSPORT=stdout", "-o", "cat", "--no-pager"}
 	if !strings.HasPrefix(id, "gnmi-config-save-") || calls[1].command != "/usr/bin/journalctl" || !reflect.DeepEqual(calls[1].args, want) {
 		t.Errorf("journal call = %+v, want args %v", calls[1], want)
 	}
@@ -249,6 +249,7 @@ func TestSaveFailureJournalFallback(t *testing.T) {
 		err     error
 	}{
 		"read error":   {nil, errors.New("boom /secret")},
+		"result error": {&exec.CommandResult{Error: errors.New("exec failed"), Stdout: "Error: x"}, nil},
 		"nonzero exit": {&exec.CommandResult{ExitCode: 1, Stdout: "Error: x"}, nil},
 		"empty":        {&exec.CommandResult{}, nil},
 	} {
@@ -286,11 +287,10 @@ func TestSaveRetriesWhileUnitNameIsStillLoaded(t *testing.T) {
 
 func TestSaveUnitStillBusyAfterRetryWindow(t *testing.T) {
 	fastRetries(t)
-	w := busyRetryWindow
-	busyRetryWindow = 20 * time.Millisecond
-	defer func() { busyRetryWindow = w }()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
 	busy := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Unit gnmi-config-save.service was already loaded\n"}
-	err := SaveWithRunner(context.Background(), fakeRunner(&call{}, busy, nil))
+	err := SaveWithRunner(ctx, fakeRunner(&call{}, busy, nil))
 	if err == nil || err.Error() != busyError {
 		t.Fatalf("err = %v, want %q", err, busyError)
 	}
@@ -349,7 +349,50 @@ func TestSaveBusyRetriesStopWhenRequestExpires(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("lock not released")
 	}
-	if n := atomic.LoadInt32(&starts); n > 3 {
-		t.Fatalf("starts = %d; retries continued after the request expired", n)
+	if n := atomic.LoadInt32(&starts); n != 2 {
+		t.Fatalf("starts = %d, want exactly 2; a save started after the request expired", n)
+	}
+}
+
+func TestSaveDoesNotStartAfterDeadline(t *testing.T) {
+	// The worker checks the deadline before its first start too.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	started := false
+	deadline := ctx
+	var backingOff atomic.Bool
+	err := runSave(ctx, deadline, func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		started = true
+		return &exec.CommandResult{}, nil
+	}, func() {}, &backingOff)
+	if started || err == nil {
+		t.Fatalf("started = %v, err = %v; want no start and an error", started, err)
+	}
+}
+
+func TestSaveDeadlineDuringBackoffReportsBusy(t *testing.T) {
+	fastRetries(t)
+	busyRetryDelay = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	busy := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Unit gnmi-config-save.service was already loaded\n"}
+	err := SaveWithRunner(ctx, fakeRunner(&call{}, busy, nil))
+	if err == nil || err.Error() != busyError {
+		t.Fatalf("err = %v, want %q", err, busyError)
+	}
+}
+
+func TestSaveJournalReadsStopWithWaitContext(t *testing.T) {
+	fastRetries(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	reads := 0
+	run := func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		reads++
+		cancel()
+		return &exec.CommandResult{}, nil
+	}
+	_ = readJournal(ctx, run, "id")
+	if reads != 1 {
+		t.Fatalf("journal reads = %d, want 1 after the context ended", reads)
 	}
 }
