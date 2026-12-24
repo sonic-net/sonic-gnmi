@@ -20,12 +20,20 @@ const (
 	systemdRun     = "/usr/bin/systemd-run"
 	unitName       = "gnmi-config-save"
 	journalctl     = "/usr/bin/journalctl"
-	idField        = "GNMI_CONFIG_SAVE_ID"
+	identPrefix    = unitName + "-"
 	journalTimeout = 10 * time.Second
 	configCommand  = "/usr/local/bin/config"
 	saveTimeout    = 60 * time.Second
 	genericError   = "config save failed"
 	busyError      = "config save already in progress"
+)
+
+// Pauses used while waiting on systemd and journald; variables for tests.
+var (
+	busyRetryDelay    = 250 * time.Millisecond
+	busyRetryWindow   = saveTimeout
+	journalRetryDelay = 200 * time.Millisecond
+	journalAttempts   = 5
 )
 
 // saveLock serializes saves: the CLI rewrites the startup files in place, so
@@ -93,40 +101,62 @@ func runSave(ctx context.Context, run Runner) error {
 	if err != nil {
 		return errors.New(genericError)
 	}
+	ident := identPrefix + runID
 	opts := &exec.RunHostCommandOptions{Timeout: saveTimeout, NoKillOnTimeout: true}
 	args := []string{
 		"--wait", "--collect", "--quiet", "--unit=" + unitName,
 		// oneshot reports a signal-terminated save as a failure; no start
 		// timeout, so systemd never stops a running writer.
 		"--service-type=oneshot", "-p", "TimeoutStartSec=infinity",
+		// The syslog identifier is a unique tag that journald takes from
+		// the log stream, so it survives the unit being removed.
 		"-p", "StandardOutput=null", "-p", "StandardError=journal",
-		"-p", "LogExtraFields=" + idField + "=" + runID,
+		"-p", "SyslogIdentifier=" + ident,
 		configCommand, "save", "-y",
 	}
-	result, err := run(ctx, systemdRun, args, opts)
-	if err != nil {
-		return errors.New(genericError)
+	start := time.Now()
+	for {
+		result, err := run(ctx, systemdRun, args, opts)
+		if err != nil {
+			return errors.New(genericError)
+		}
+		if result == nil || (result.Error == nil && result.ExitCode == 0) {
+			return nil
+		}
+		if !isBusy(result.Stderr) {
+			return errors.New(failureMessage(readJournal(ctx, run, ident)))
+		}
+		// The previous unit may have exited but not been unloaded yet.
+		if time.Since(start)+busyRetryDelay >= busyRetryWindow {
+			return errors.New(busyError)
+		}
+		time.Sleep(busyRetryDelay)
 	}
-	if result == nil || (result.Error == nil && result.ExitCode == 0) {
-		return nil
-	}
-	if isBusy(result.Stderr) {
-		return errors.New(busyError)
-	}
-	return errors.New(failureMessage(readJournal(ctx, run, runID)))
 }
 
-// readJournal returns the output of this run only, found by its unique id. It
-// returns "" if the journal cannot be read.
-func readJournal(ctx context.Context, run Runner, runID string) string {
+// readJournal returns the output of this run only, found by its unique syslog
+// identifier. Journald can lag behind the unit exit, so it waits a bounded
+// time for an "Error" line. It returns what it found, or "" if the journal
+// cannot be read.
+func readJournal(ctx context.Context, run Runner, ident string) string {
 	// Only the mount namespace is needed. nsenter forks when entering a PID
 	// namespace, and a timeout would then leave journalctl running.
 	opts := &exec.RunHostCommandOptions{Timeout: journalTimeout, Namespaces: []string{"mount"}}
-	result, err := run(ctx, journalctl, []string{idField + "=" + runID, "-o", "cat", "--no-pager"}, opts)
-	if err != nil || result == nil || result.ExitCode != 0 {
-		return ""
+	out := ""
+	for i := 0; i < journalAttempts; i++ {
+		if i > 0 {
+			time.Sleep(journalRetryDelay)
+		}
+		result, err := run(ctx, journalctl, []string{"SYSLOG_IDENTIFIER=" + ident, "-o", "cat", "--no-pager"}, opts)
+		if err != nil || result == nil || result.ExitCode != 0 {
+			continue
+		}
+		out = result.Stdout
+		if failureMessage(out) != genericError {
+			break
+		}
 	}
-	return result.Stdout
+	return out
 }
 
 func newRunID() (string, error) {

@@ -38,7 +38,7 @@ func TestSaveArgvAndTimeout(t *testing.T) {
 		"-p", "StandardOutput=null", "-p", "StandardError=journal", "-p"}
 	n := len(want)
 	if len(c.args) != n+4 || !reflect.DeepEqual(c.args[:n], want) ||
-		!strings.HasPrefix(c.args[n], "LogExtraFields=GNMI_CONFIG_SAVE_ID=") ||
+		!strings.HasPrefix(c.args[n], "SyslogIdentifier=gnmi-config-save-") ||
 		!reflect.DeepEqual(c.args[n+1:], []string{"/usr/local/bin/config", "save", "-y"}) {
 		t.Errorf("args = %v", c.args)
 	}
@@ -48,6 +48,7 @@ func TestSaveArgvAndTimeout(t *testing.T) {
 }
 
 func TestSaveErrorMapping(t *testing.T) {
+	fastRetries(t)
 	tests := []struct {
 		name string
 		res  *exec.CommandResult
@@ -57,7 +58,6 @@ func TestSaveErrorMapping(t *testing.T) {
 		{"systemd-run stderr is not returned", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "warn\n  Error: disk full  \nError: other\n", Stdout: "secret-out"}, nil, genericError},
 		{"no Error line", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "/secret/path boom\n"}, nil, genericError},
 		{"nonzero exit only", &exec.CommandResult{ExitCode: 2}, nil, genericError},
-		{"unit already running", &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Failed to start transient service unit: Unit gnmi-config-save.service was already loaded or has a fragment file.\n"}, nil, busyError},
 		{"runner error", nil, errors.New("nsenter: /secret"), genericError},
 	}
 	for _, tt := range tests {
@@ -230,9 +230,9 @@ func TestSaveFailureReadsOnlyThisRunsJournal(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("calls = %d, want 2", len(calls))
 	}
-	id := strings.TrimPrefix(calls[0].args[11+1], "LogExtraFields=GNMI_CONFIG_SAVE_ID=")
-	want := []string{"GNMI_CONFIG_SAVE_ID=" + id, "-o", "cat", "--no-pager"}
-	if id == "" || calls[1].command != "/usr/bin/journalctl" || !reflect.DeepEqual(calls[1].args, want) {
+	id := strings.TrimPrefix(calls[0].args[12], "SyslogIdentifier=")
+	want := []string{"SYSLOG_IDENTIFIER=" + id, "-o", "cat", "--no-pager"}
+	if !strings.HasPrefix(id, "gnmi-config-save-") || calls[1].command != "/usr/bin/journalctl" || !reflect.DeepEqual(calls[1].args, want) {
 		t.Errorf("journal call = %+v, want args %v", calls[1], want)
 	}
 	if calls[1].opts == nil || calls[1].opts.Timeout != 10*time.Second || !reflect.DeepEqual(calls[1].opts.Namespaces, []string{"mount"}) {
@@ -241,6 +241,7 @@ func TestSaveFailureReadsOnlyThisRunsJournal(t *testing.T) {
 }
 
 func TestSaveFailureJournalFallback(t *testing.T) {
+	fastRetries(t)
 	unit := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1")}
 	for name, tc := range map[string]struct {
 		journal *exec.CommandResult
@@ -257,5 +258,59 @@ func TestSaveFailureJournalFallback(t *testing.T) {
 				t.Fatalf("err = %v, want generic", err)
 			}
 		})
+	}
+}
+
+func fastRetries(t *testing.T) {
+	d1, d2 := busyRetryDelay, journalRetryDelay
+	busyRetryDelay, journalRetryDelay = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { busyRetryDelay, journalRetryDelay = d1, d2 })
+}
+
+func TestSaveRetriesWhileUnitNameIsStillLoaded(t *testing.T) {
+	fastRetries(t)
+	busy := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Failed to start transient service unit: Unit gnmi-config-save.service was already loaded or has a fragment file.\n"}
+	n := 0
+	run := func(context.Context, string, []string, *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		n++
+		if n < 3 {
+			return busy, nil
+		}
+		return &exec.CommandResult{}, nil
+	}
+	if err := SaveWithRunner(context.Background(), run); err != nil || n != 3 {
+		t.Fatalf("err = %v, runs = %d; want success on third start", err, n)
+	}
+}
+
+func TestSaveUnitStillBusyAfterRetryWindow(t *testing.T) {
+	fastRetries(t)
+	w := busyRetryWindow
+	busyRetryWindow = 20 * time.Millisecond
+	defer func() { busyRetryWindow = w }()
+	busy := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Unit gnmi-config-save.service was already loaded\n"}
+	err := SaveWithRunner(context.Background(), fakeRunner(&call{}, busy, nil))
+	if err == nil || err.Error() != busyError {
+		t.Fatalf("err = %v, want %q", err, busyError)
+	}
+}
+
+func TestSaveJournalWaitsForErrorLine(t *testing.T) {
+	fastRetries(t)
+	unit := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1")}
+	reads := 0
+	run := func(_ context.Context, command string, _ []string, _ *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		if command != "/usr/bin/journalctl" {
+			return unit, nil
+		}
+		reads++
+		if reads < 3 {
+			return &exec.CommandResult{}, nil
+		}
+		return &exec.CommandResult{Stdout: "Error: late line\n"}, nil
+	}
+	err := SaveWithRunner(context.Background(), run)
+	if err == nil || err.Error() != "Error: late line" || reads != 3 {
+		t.Fatalf("err = %v, reads = %d", err, reads)
 	}
 }
