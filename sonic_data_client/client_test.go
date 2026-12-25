@@ -25,6 +25,8 @@ import (
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"github.com/sonic-net/sonic-gnmi/swsscommon"
 	"github.com/sonic-net/sonic-gnmi/test_utils"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var testFile = func() string {
@@ -247,6 +249,46 @@ func TestSetPathsSaveAfterDbusWrite(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A retried delete-only Set whose entry is already gone produces an empty
+// patch; it must still run the save and return its result.
+func TestSetIncrementalEmptyPatchStillSaves(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SONIC_GNMI_CHECKPOINT_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.cp.json"), []byte(`{"TEST_TABLE":{"key":{"field":"x"}}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	patches := gomonkey.ApplyFunc(ssc.NewDbusClient, func() (ssc.Service, error) {
+		return &gcuService{}, nil
+	})
+	defer patches.Reset()
+	patches.ApplyFunc(sdcfg.CheckDbMultiNamespace, func() (bool, error) { return false, nil })
+	busy := status.Error(codes.Unavailable, "config is busy, retry later")
+	results := []error{busy, nil}
+	saves := 0
+	patches.ApplyFunc(configsave.Save, func(context.Context) error {
+		saves++
+		return results[saves-1]
+	})
+
+	del := []*gnmipb.Path{{Elem: []*gnmipb.PathElem{
+		{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "TEST_TABLE"}, {Name: "key"},
+	}}}
+	c := &MixedDbClient{origin: "sonic-db", prefix: &gnmipb.Path{Origin: "sonic-db"}, workPath: t.TempDir()}
+	if err := c.SetIncrementalConfig(del, nil, nil); err != busy {
+		t.Fatalf("first Set error = %v, want %v", err, busy)
+	}
+	// The replay no longer finds the entry, so the patch is empty.
+	if err := os.WriteFile(filepath.Join(dir, "config.cp.json"), []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetIncrementalConfig(del, nil, nil); err != nil {
+		t.Fatalf("replay error = %v, want nil", err)
+	}
+	if saves != 2 {
+		t.Fatalf("saves = %d, want 2", saves)
 	}
 }
 
