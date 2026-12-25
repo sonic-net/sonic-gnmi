@@ -299,6 +299,13 @@ func TestGNMIHandlerRPCs(t *testing.T) {
 			} else if len(saved) != 0 {
 				t.Fatal("rejected Set saved startup configuration")
 			}
+			if !auth && !tt.deny {
+				// A failed save after an applied Set reaches the client.
+				s.SaveStartupConfig = func() error { return status.Error(codes.Unavailable, "config is busy, retry later") }
+				if _, err := client.Set(ctx, &pb.SetRequest{}); status.Code(err) != codes.Unavailable {
+					t.Fatalf("Set with busy save = %v, want Unavailable", err)
+				}
+			}
 			subCtx, subCancel := context.WithCancel(ctx)
 			defer subCancel()
 			stream, err := client.Subscribe(subCtx)

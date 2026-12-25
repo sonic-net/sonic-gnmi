@@ -1407,8 +1407,11 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 	err = dc.Set(req.GetDelete(), req.GetReplace(), req.GetUpdate())
 	if err != nil {
 		common_utils.IncCounter(common_utils.GNMI_SET_FAIL)
-	} else {
-		s.SaveStartupConfig()
+	} else if saveErr := s.SaveStartupConfig(); saveErr != nil {
+		// The write is applied but not persisted; report it so a retryable
+		// status such as Unavailable reaches the client.
+		common_utils.IncCounter(common_utils.GNMI_SET_FAIL)
+		err = saveErr
 	}
 
 	return &gnmipb.SetResponse{
