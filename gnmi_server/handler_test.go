@@ -13,6 +13,7 @@ import (
 	pb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	"github.com/sonic-net/sonic-gnmi/pkg/ipdenylist"
+	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -352,6 +353,35 @@ func TestGNMIHandlerRPCs(t *testing.T) {
 					t.Fatalf("Subscribe leaked %d clients", remaining)
 				}
 				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+}
+
+type savedClient struct {
+	sdc.Client
+	saved bool
+}
+
+func (c savedClient) Saved() bool { return c.saved }
+
+func TestSaveAfterSet(t *testing.T) {
+	busy := status.Error(codes.Unavailable, "config is busy, retry later")
+	for _, tc := range []struct {
+		name    string
+		dc      sdc.Client
+		wantErr error
+		calls   int
+	}{
+		{"saved by data client skips callback", savedClient{saved: true}, nil, 0},
+		{"not saved runs callback and returns its error", savedClient{saved: false}, busy, 1},
+		{"client without Saved runs callback", nil, busy, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			s := &Server{SaveStartupConfig: func() error { calls++; return busy }}
+			if err := s.saveAfterSet(tc.dc); err != tc.wantErr || calls != tc.calls {
+				t.Fatalf("err = %v, calls = %d; want %v, %d", err, calls, tc.wantErr, tc.calls)
 			}
 		})
 	}

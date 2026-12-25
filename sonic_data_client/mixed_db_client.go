@@ -101,6 +101,7 @@ type MixedDbClient struct {
 	target        string
 	origin        string
 	workPath      string
+	saved         bool
 	jClient       *JsonClient
 	applDB        swsscommon.DBConnector
 	zmqAddress    string
@@ -1563,7 +1564,7 @@ func (c *MixedDbClient) SetIncrementalConfig(delete []*gnmipb.Path, replace []*g
 		if len(delete)+len(replace)+len(update) == 0 {
 			return nil
 		}
-		return configsave.Save(context.Background())
+		return c.saveConfig()
 	}
 	text, err := json.Marshal(patchList)
 	if err != nil {
@@ -1581,7 +1582,7 @@ func (c *MixedDbClient) SetIncrementalConfig(delete []*gnmipb.Path, replace []*g
 	}
 
 	if err == nil {
-		err = configsave.Save(context.Background())
+		err = c.saveConfig()
 	}
 	return err
 }
@@ -1625,7 +1626,7 @@ func (c *MixedDbClient) ReplaceFullConfig(delete []*gnmipb.Path, replace []*gnmi
 	err = sc.ConfigReplace(string(content))
 
 	if err == nil {
-		err = configsave.Save(context.Background())
+		err = c.saveConfig()
 	}
 	return err
 }
@@ -1702,7 +1703,20 @@ func (c *MixedDbClient) SetConfigDB(delete []*gnmipb.Path, replace []*gnmipb.Upd
 	return c.SetIncrementalConfig(delete, replace, update)
 }
 
+// saveConfig persists the configuration and records that this Set saved it.
+func (c *MixedDbClient) saveConfig() error {
+	if err := configsave.Save(context.Background()); err != nil {
+		return err
+	}
+	c.saved = true
+	return nil
+}
+
+// Saved reports whether the last Set already saved the startup configuration.
+func (c *MixedDbClient) Saved() bool { return c.saved }
+
 func (c *MixedDbClient) Set(delete []*gnmipb.Path, replace []*gnmipb.Update, update []*gnmipb.Update) error {
+	c.saved = false
 	if c.target == "CONFIG_DB" {
 		return c.SetConfigDB(delete, replace, update)
 	} else if c.target == DPU_APPL_DB_NAME || c.target == APPL_DB_NAME {
