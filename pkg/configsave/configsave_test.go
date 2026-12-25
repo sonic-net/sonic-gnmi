@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/sonic-net/sonic-gnmi/pkg/exec"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type call struct {
@@ -43,7 +45,7 @@ func TestSaveArgvAndTimeout(t *testing.T) {
 		!reflect.DeepEqual(c.args[n+1:], []string{"/usr/local/bin/config", "save", "-y"}) {
 		t.Errorf("args = %v", c.args)
 	}
-	if c.opts == nil || c.opts.Timeout != 60*time.Second || !c.opts.NoKillOnTimeout {
+	if c.opts == nil || c.opts.Timeout != 120*time.Second || !c.opts.NoKillOnTimeout {
 		t.Errorf("opts = %+v", c.opts)
 	}
 }
@@ -125,7 +127,7 @@ func TestSaveLockWaitIsBounded(t *testing.T) {
 		called = true
 		return &exec.CommandResult{}, nil
 	})
-	if err == nil || err.Error() != busyError || called {
+	if err == nil || status.Code(err) != codes.Unavailable || status.Convert(err).Message() != busyError || called {
 		t.Fatalf("err = %v, called = %v", err, called)
 	}
 }
@@ -291,7 +293,7 @@ func TestSaveUnitStillBusyAfterRetryWindow(t *testing.T) {
 	defer cancel()
 	busy := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Unit gnmi-config-save.service was already loaded\n"}
 	err := SaveWithRunner(ctx, fakeRunner(&call{}, busy, nil))
-	if err == nil || err.Error() != busyError {
+	if err == nil || status.Code(err) != codes.Unavailable || status.Convert(err).Message() != busyError {
 		t.Fatalf("err = %v, want %q", err, busyError)
 	}
 }
@@ -313,6 +315,20 @@ func TestSaveJournalWaitsForErrorLine(t *testing.T) {
 	err := SaveWithRunner(context.Background(), run)
 	if err == nil || err.Error() != "Error: late line" || reads != 3 {
 		t.Fatalf("err = %v, reads = %d", err, reads)
+	}
+}
+
+func TestSaveCLIBusyIsUnavailable(t *testing.T) {
+	fastRetries(t)
+	run := func(_ context.Context, command string, _ []string, _ *exec.RunHostCommandOptions) (*exec.CommandResult, error) {
+		if command == "/usr/bin/journalctl" {
+			return &exec.CommandResult{Stdout: "Config is busy: another operation holds /run/lock/sonic-config.lock\n"}, nil
+		}
+		return &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1")}, nil
+	}
+	err := SaveWithRunner(context.Background(), run)
+	if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != cliBusyError {
+		t.Fatalf("err = %v, want Unavailable %q", err, cliBusyError)
 	}
 }
 
@@ -377,7 +393,7 @@ func TestSaveDeadlineDuringBackoffReportsBusy(t *testing.T) {
 	defer cancel()
 	busy := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Unit gnmi-config-save.service was already loaded\n"}
 	err := SaveWithRunner(ctx, fakeRunner(&call{}, busy, nil))
-	if err == nil || err.Error() != busyError {
+	if err == nil || status.Code(err) != codes.Unavailable || status.Convert(err).Message() != busyError {
 		t.Fatalf("err = %v, want %q", err, busyError)
 	}
 }

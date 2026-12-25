@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/sonic-net/sonic-gnmi/pkg/exec"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -25,9 +27,13 @@ const (
 	identPrefix    = unitName + "-"
 	journalTimeout = 10 * time.Second
 	configCommand  = "/usr/local/bin/config"
-	saveTimeout    = 60 * time.Second
-	genericError   = "config save failed"
-	busyError      = "config save already in progress"
+	// The config CLI waits up to 60s for its host lock (sonic-utilities
+	// PR 5251) and then runs the save, so allow that wait plus the save.
+	saveTimeout   = 120 * time.Second
+	genericError  = "config save failed"
+	busyError     = "config save already in progress"
+	cliBusyError  = "config is busy, retry later"
+	cliBusyMarker = "config is busy"
 )
 
 // Pauses used while waiting on systemd and journald; variables for tests.
@@ -37,8 +43,10 @@ var (
 	journalAttempts   = 5
 )
 
-// saveLock serializes saves: the CLI rewrites the startup files in place, so
-// overlapping saves could leave invalid JSON. A channel lets waiters give up.
+// saveLock serializes saves inside this process. The CLI lock (shared for
+// save) does not stop two saves from overlapping, and the fixed unit name
+// would only fail the second one. The queue lets a second request wait and
+// then run instead of erroring, and a channel lets waiters give up.
 var saveLock = make(chan struct{}, 1)
 
 // Runner runs a command on the host. exec.RunHostCommand satisfies it.
@@ -61,7 +69,7 @@ func SaveWithRunner(ctx context.Context, run Runner) error {
 	waitCtx, cancel := context.WithTimeout(ctx, saveTimeout)
 	defer cancel()
 	if !acquire(waitCtx) {
-		return errors.New(busyError)
+		return status.Error(codes.Unavailable, busyError)
 	}
 	// Snapshot the tunables here so a worker that outlives this call never
 	// reads the package variables again.
@@ -106,7 +114,7 @@ func saveLocked(ctx, deadline context.Context, run Runner, tm timings) error {
 	case <-deadline.Done():
 		// No writer started if the worker is only waiting out a busy unit.
 		if backingOff.Load() {
-			return errors.New(busyError)
+			return status.Error(codes.Unavailable, busyError)
 		}
 		return errors.New(genericError)
 	}
@@ -137,7 +145,7 @@ func runSave(ctx, deadline context.Context, run Runner, release func(), backingO
 	for {
 		if deadline.Err() != nil {
 			if started {
-				return errors.New(busyError)
+				return status.Error(codes.Unavailable, busyError)
 			}
 			return errors.New(genericError)
 		}
@@ -151,16 +159,20 @@ func runSave(ctx, deadline context.Context, run Runner, release func(), backingO
 		}
 		if !isBusy(result.Stderr) {
 			release()
-			return errors.New(failureMessage(readJournal(deadline, run, ident, tm)))
+			out := readJournal(deadline, run, ident, tm)
+			if hasCLIBusy(out) {
+				return status.Error(codes.Unavailable, cliBusyError)
+			}
+			return errors.New(failureMessage(out))
 		}
 		// The previous unit may have exited but not been unloaded yet.
 		backingOff.Store(true)
 		if dl, ok := deadline.Deadline(); ok && time.Now().Add(tm.busyDelay).After(dl) {
-			return errors.New(busyError)
+			return status.Error(codes.Unavailable, busyError)
 		}
 		select {
 		case <-deadline.Done():
-			return errors.New(busyError)
+			return status.Error(codes.Unavailable, busyError)
 		case <-time.After(tm.busyDelay):
 		}
 		backingOff.Store(false)
@@ -195,11 +207,17 @@ func readJournal(ctx context.Context, run Runner, ident string, tm timings) stri
 			continue
 		}
 		out = result.Stdout
-		if failureMessage(out) != genericError {
+		if failureMessage(out) != genericError || hasCLIBusy(out) {
 			break
 		}
 	}
 	return out
+}
+
+// hasCLIBusy reports whether the CLI gave up waiting for its host lock
+// because a reload, load or patch is running. Callers can retry.
+func hasCLIBusy(output string) bool {
+	return strings.Contains(strings.ToLower(output), cliBusyMarker)
 }
 
 func newRunID() (string, error) {

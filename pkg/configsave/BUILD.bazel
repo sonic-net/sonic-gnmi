@@ -6,14 +6,22 @@ go_library(
     srcs = ["configsave.go"],
     importpath = "github.com/sonic-net/sonic-gnmi/pkg/configsave",
     visibility = ["//visibility:public"],
-    deps = ["//pkg/exec"],
+    deps = [
+        "//pkg/exec",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+    ],
 )
 
 go_test(
     name = "configsave_test",
     srcs = ["configsave_test.go"],
     embed = [":configsave"],
-    deps = ["//pkg/exec"],
+    deps = [
+        "//pkg/exec",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+    ],
 )
 
 source_files()
