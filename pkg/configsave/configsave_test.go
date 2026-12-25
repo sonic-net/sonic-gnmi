@@ -398,6 +398,20 @@ func TestSaveDeadlineDuringBackoffReportsBusy(t *testing.T) {
 	}
 }
 
+func TestSaveDeadlineAndRetryTimerTogetherReportBusy(t *testing.T) {
+	fastRetries(t)
+	busy := &exec.CommandResult{ExitCode: 1, Error: errors.New("exit 1"), Stderr: "Unit gnmi-config-save.service was already loaded\n"}
+	for i := 0; i < 30; i++ {
+		busyRetryDelay = 5 * time.Millisecond
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		err := SaveWithRunner(ctx, fakeRunner(&call{}, busy, nil))
+		cancel()
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("run %d: err = %v, want Unavailable", i, err)
+		}
+	}
+}
+
 func TestSaveJournalReadsStopWithWaitContext(t *testing.T) {
 	fastRetries(t)
 	ctx, cancel := context.WithCancel(context.Background())

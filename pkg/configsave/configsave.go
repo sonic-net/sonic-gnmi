@@ -149,6 +149,9 @@ func runSave(ctx, deadline context.Context, run Runner, release func(), backingO
 			}
 			return errors.New(genericError)
 		}
+		// Cleared only now that the deadline check passed, so a timer and
+		// the deadline firing together still report busy.
+		backingOff.Store(false)
 		started = true
 		result, err := run(ctx, systemdRun, args, opts)
 		if err != nil {
@@ -175,7 +178,6 @@ func runSave(ctx, deadline context.Context, run Runner, release func(), backingO
 			return status.Error(codes.Unavailable, busyError)
 		case <-time.After(tm.busyDelay):
 		}
-		backingOff.Store(false)
 	}
 }
 
