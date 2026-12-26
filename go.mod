@@ -1,15 +1,15 @@
 module github.com/sonic-net/sonic-gnmi
 
-go 1.26.0
+go 1.27.3
 
 require (
 	github.com/Azure/sonic-mgmt-common v0.0.0-20261212003906-ae71b6861b67
 	github.com/Workiva/go-datastructures v1.1.8
-	github.com/agiledragon/gomonkey/v2 v2.14.4
+	github.com/agiledragon/gomonkey/v2 v2.14.5
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/c9s/goprocinfo v0.0.0-20210130143923-c95fcf8c64a8
 	github.com/dgrijalva/jwt-go v3.2.1-0.20210802184156-9742bd7fca1c+incompatible
-	github.com/fsnotify/fsnotify v1.6.0
+	github.com/fsnotify/fsnotify v1.9.0
 	github.com/go-redis/redismock/v9 v9.2.0
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/gogo/protobuf v1.3.2
@@ -20,32 +20,29 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/kylelemons/godebug v1.1.0
-	github.com/maruel/natural v1.3.0
+	github.com/maruel/natural v1.3.2
 	github.com/msteinert/pam v0.0.0-20201130170657-e61372126161
 	github.com/openconfig/gnmi v0.14.1
 	github.com/openconfig/gnoi v0.4.1
-	github.com/openconfig/gnsi v1.9.1
+	github.com/openconfig/gnsi v1.9.2
 	github.com/openconfig/ygot v0.29.20
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/pkg/sftp v1.13.13
+	github.com/protocolbuffers/txtpbfmt v0.0.0-20261204212908-c14cacc311d3
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.64.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
-	google.golang.org/grpc v1.85.0
+	golang.org/x/time v0.16.0
+	google.golang.org/grpc v1.86.0
 	google.golang.org/grpc/security/advancedtls v1.0.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
-	oras.land/oras-go/v2 v2.7.0
-)
-
-require (
-	github.com/protocolbuffers/txtpbfmt v0.0.0-20261204212908-c14cacc311d3
-	golang.org/x/sys v0.51.0
-	golang.org/x/time v0.16.0
+	oras.land/oras-go/v2 v2.7.1
 )
 
 require (
@@ -69,14 +66,14 @@ require (
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	go4.org/intern v0.0.0-20211027215823-ae77deb06f29 // indirect
 	go4.org/unsafe/assume-no-moving-gc v0.0.0-20230525183740-e7c30c78aeb2 // indirect
 	golang.org/x/exp v0.0.0-20241009180824-f66d83c29e7c // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260817212433-ac3dfec99bb1 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20260921155816-b14227669459 // indirect
 	inet.af/netaddr v0.0.0-20230525184311-b8eac61e914a // indirect
 )
 
@@ -86,6 +83,6 @@ replace (
 	// Glog patch needs to be updated to remove this.
 	github.com/golang/glog => github.com/golang/glog v1.2.5
 	golang.org/x/sys => golang.org/x/sys v0.51.0
-	google.golang.org/grpc => google.golang.org/grpc v1.85.0
+	google.golang.org/grpc => google.golang.org/grpc v1.85.1
 	google.golang.org/protobuf => google.golang.org/protobuf v1.36.12
 )
