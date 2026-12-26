@@ -1559,12 +1559,8 @@ func (c *MixedDbClient) SetIncrementalConfig(delete []*gnmipb.Path, replace []*g
 		patchList = append(patchList, curr)
 	}
 	if len(patchList) == 0 {
-		// Nothing to apply, but a retry of a Set whose save failed (for
-		// example Unavailable) must still persist the earlier change.
-		if len(delete)+len(replace)+len(update) == 0 {
-			return nil
-		}
-		return c.saveConfig()
+		// No need to apply patch
+		return nil
 	}
 	text, err := json.Marshal(patchList)
 	if err != nil {

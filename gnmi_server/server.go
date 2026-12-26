@@ -1407,11 +1407,8 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 	err = dc.Set(req.GetDelete(), req.GetReplace(), req.GetUpdate())
 	if err != nil {
 		common_utils.IncCounter(common_utils.GNMI_SET_FAIL)
-	} else if saveErr := s.saveAfterSet(dc); saveErr != nil {
-		// The write is applied but not persisted; report it so a retryable
-		// status such as Unavailable reaches the client.
-		common_utils.IncCounter(common_utils.GNMI_SET_FAIL)
-		err = saveErr
+	} else {
+		s.saveAfterSet(dc)
 	}
 
 	return &gnmipb.SetResponse{
@@ -1422,12 +1419,13 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 }
 
 // saveAfterSet runs the save-on-set callback unless the data client already
-// saved this request.
-func (s *Server) saveAfterSet(dc sdc.Client) error {
+// saved this request. As before, a callback error does not fail the Set; the
+// callback logs it.
+func (s *Server) saveAfterSet(dc sdc.Client) {
 	if saver, ok := dc.(interface{ Saved() bool }); ok && saver.Saved() {
-		return nil
+		return
 	}
-	return s.SaveStartupConfig()
+	s.SaveStartupConfig()
 }
 
 func (s *Server) Capabilities(ctx context.Context, req *gnmipb.CapabilityRequest) (*gnmipb.CapabilityResponse, error) {

@@ -85,8 +85,6 @@ native_go_test(
         "@com_github_openconfig_ygot//ygot",
         "@com_github_redis_go_redis_v9//:go-redis",
         "@com_github_workiva_go_datastructures//queue",
-        "@org_golang_google_grpc//codes",
-        "@org_golang_google_grpc//status",
         "@sonic_mgmt_common//translib",
         "@sonic_swss_common//goext:swsscommon",
     ],

@@ -2,6 +2,7 @@ package gnmi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -300,13 +301,6 @@ func TestGNMIHandlerRPCs(t *testing.T) {
 			} else if len(saved) != 0 {
 				t.Fatal("rejected Set saved startup configuration")
 			}
-			if !auth && !tt.deny {
-				// A failed save after an applied Set reaches the client.
-				s.SaveStartupConfig = func() error { return status.Error(codes.Unavailable, "config is busy, retry later") }
-				if _, err := client.Set(ctx, &pb.SetRequest{}); status.Code(err) != codes.Unavailable {
-					t.Fatalf("Set with busy save = %v, want Unavailable", err)
-				}
-			}
 			subCtx, subCancel := context.WithCancel(ctx)
 			defer subCancel()
 			stream, err := client.Subscribe(subCtx)
@@ -366,22 +360,21 @@ type savedClient struct {
 func (c savedClient) Saved() bool { return c.saved }
 
 func TestSaveAfterSet(t *testing.T) {
-	busy := status.Error(codes.Unavailable, "config is busy, retry later")
 	for _, tc := range []struct {
-		name    string
-		dc      sdc.Client
-		wantErr error
-		calls   int
+		name  string
+		dc    sdc.Client
+		calls int
 	}{
-		{"saved by data client skips callback", savedClient{saved: true}, nil, 0},
-		{"not saved runs callback and returns its error", savedClient{saved: false}, busy, 1},
-		{"client without Saved runs callback", nil, busy, 1},
+		{"saved by data client skips callback", savedClient{saved: true}, 0},
+		{"not saved runs callback", savedClient{saved: false}, 1},
+		{"client without Saved runs callback", nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			s := &Server{SaveStartupConfig: func() error { calls++; return busy }}
-			if err := s.saveAfterSet(tc.dc); err != tc.wantErr || calls != tc.calls {
-				t.Fatalf("err = %v, calls = %d; want %v, %d", err, calls, tc.wantErr, tc.calls)
+			s := &Server{SaveStartupConfig: func() error { calls++; return errors.New("busy") }}
+			s.saveAfterSet(tc.dc)
+			if calls != tc.calls {
+				t.Fatalf("callback calls = %d, want %d", calls, tc.calls)
 			}
 		})
 	}
