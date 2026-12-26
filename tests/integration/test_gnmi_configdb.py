@@ -167,8 +167,6 @@ class TestGNMIConfigDb:
         assert ret == 0, 'Fail to read counter'
         ret, old_delete_checkpoint_cnt = gnmi_dump("DBUS delete checkpoint")
         assert ret == 0, 'Fail to read counter'
-        ret, old_config_save_cnt = gnmi_dump("DBUS config save")
-        assert ret == 0, 'Fail to read counter'
         ret, msg = gnmi_set([], update_list, [])
         assert ret == 0, msg
         assert os.path.exists(patch_file), "No patch file"
@@ -192,9 +190,6 @@ class TestGNMIConfigDb:
         ret, new_delete_checkpoint_cnt = gnmi_dump("DBUS delete checkpoint")
         assert ret == 0, 'Fail to read counter'
         assert new_delete_checkpoint_cnt == old_delete_checkpoint_cnt + 1, 'DBUS API is not invoked'
-        ret, new_config_save_cnt = gnmi_dump("DBUS config save")
-        assert ret == 0, 'Fail to read counter'
-        assert new_config_save_cnt == old_config_save_cnt + 1, 'DBUS API is not invoked'
 
     @pytest.mark.parametrize("test_data", test_data_checkpoint)
     def test_gnmi_incremental_delete(self, test_data):
@@ -333,6 +328,7 @@ class TestGNMIConfigDb:
         replace_list = ['/sonic-db:CONFIG_DB/localhost/' + ':@./' + file_name]
 
         ret, msg = gnmi_set([], [], replace_list)
+        assert ret == 0, msg
 
         ret, new_config_replace_cnt = gnmi_dump("DBUS config replace")
         assert ret == 0, 'Fail to read counter'

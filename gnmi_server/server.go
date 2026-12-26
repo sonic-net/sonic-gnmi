@@ -24,6 +24,7 @@ import (
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	"github.com/sonic-net/sonic-gnmi/internal/authentication"
 	"github.com/sonic-net/sonic-gnmi/pkg/bypass"
+	"github.com/sonic-net/sonic-gnmi/pkg/configsave"
 	"github.com/sonic-net/sonic-gnmi/pkg/ipdenylist"
 	"github.com/sonic-net/sonic-gnmi/pkg/pathblacklist"
 	operationalhandler "github.com/sonic-net/sonic-gnmi/pkg/server/operational-handler"
@@ -1221,12 +1222,7 @@ func (s *Server) Get(ctx context.Context, req *gnmipb.GetRequest) (*gnmipb.GetRe
 
 // saveOnSetEnabled saves configuration to a file
 func SaveOnSetEnabled() error {
-	sc, err := ssc.NewDbusClient()
-	if err != nil {
-		log.V(0).Infof("Saving startup config failed to create dbus client: %v", err)
-		return err
-	}
-	if err := sc.ConfigSave("/etc/sonic/config_db.json"); err != nil {
+	if err := configsave.Save(context.Background()); err != nil {
 		log.V(0).Infof("Saving startup config failed: %v", err)
 		return err
 	} else {
@@ -1412,7 +1408,7 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 	if err != nil {
 		common_utils.IncCounter(common_utils.GNMI_SET_FAIL)
 	} else {
-		s.SaveStartupConfig()
+		s.saveAfterSet(dc)
 	}
 
 	return &gnmipb.SetResponse{
@@ -1420,6 +1416,16 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 		Response: results,
 	}, err
 
+}
+
+// saveAfterSet runs the save-on-set callback unless the data client already
+// saved this request. As before, a callback error does not fail the Set; the
+// callback logs it.
+func (s *Server) saveAfterSet(dc sdc.Client) {
+	if saver, ok := dc.(interface{ Saved() bool }); ok && saver.Saved() {
+		return
+	}
+	s.SaveStartupConfig()
 }
 
 func (s *Server) Capabilities(ctx context.Context, req *gnmipb.CapabilityRequest) (*gnmipb.CapabilityResponse, error) {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	"github.com/sonic-net/sonic-gnmi/internal/redisopts"
+	"github.com/sonic-net/sonic-gnmi/pkg/configsave"
 	spb "github.com/sonic-net/sonic-gnmi/proto"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
@@ -100,6 +101,7 @@ type MixedDbClient struct {
 	target        string
 	origin        string
 	workPath      string
+	saved         bool
 	jClient       *JsonClient
 	applDB        swsscommon.DBConnector
 	zmqAddress    string
@@ -1576,7 +1578,7 @@ func (c *MixedDbClient) SetIncrementalConfig(delete []*gnmipb.Path, replace []*g
 	}
 
 	if err == nil {
-		err = sc.ConfigSave("/etc/sonic/config_db.json")
+		err = c.saveConfig()
 	}
 	return err
 }
@@ -1620,7 +1622,7 @@ func (c *MixedDbClient) ReplaceFullConfig(delete []*gnmipb.Path, replace []*gnmi
 	err = sc.ConfigReplace(string(content))
 
 	if err == nil {
-		err = sc.ConfigSave("/etc/sonic/config_db.json")
+		err = c.saveConfig()
 	}
 	return err
 }
@@ -1697,7 +1699,20 @@ func (c *MixedDbClient) SetConfigDB(delete []*gnmipb.Path, replace []*gnmipb.Upd
 	return c.SetIncrementalConfig(delete, replace, update)
 }
 
+// saveConfig persists the configuration and records that this Set saved it.
+func (c *MixedDbClient) saveConfig() error {
+	if err := configsave.Save(context.Background()); err != nil {
+		return err
+	}
+	c.saved = true
+	return nil
+}
+
+// Saved reports whether the last Set already saved the startup configuration.
+func (c *MixedDbClient) Saved() bool { return c.saved }
+
 func (c *MixedDbClient) Set(delete []*gnmipb.Path, replace []*gnmipb.Update, update []*gnmipb.Update) error {
+	c.saved = false
 	if c.target == "CONFIG_DB" {
 		return c.SetConfigDB(delete, replace, update)
 	} else if c.target == DPU_APPL_DB_NAME || c.target == APPL_DB_NAME {

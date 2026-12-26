@@ -41,6 +41,10 @@ func TestCommandHelperProcess(t *testing.T) {
 	case "sleep":
 		time.Sleep(10 * time.Second)
 		os.Exit(0)
+	case "slow":
+		time.Sleep(300 * time.Millisecond)
+		fmt.Fprintln(os.Stdout, "finished")
+		os.Exit(0)
 	default:
 		os.Exit(2)
 	}
@@ -155,6 +159,30 @@ func TestRunHostCommandTimeout(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed >= time.Second {
 		t.Errorf("RunHostCommand() elapsed = %v, want less than 1s", elapsed)
+	}
+}
+
+func TestRunHostCommandNoKillOnTimeout(t *testing.T) {
+	useCommandHelper(t, "slow")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	result, err := RunHostCommand(ctx, "slow", nil, &RunHostCommandOptions{
+		Timeout:         20 * time.Millisecond,
+		NoKillOnTimeout: true,
+	})
+	if err != nil {
+		t.Fatalf("RunHostCommand() error = %v", err)
+	}
+	if result.Error != nil || result.ExitCode != 0 {
+		t.Fatalf("command was interrupted: error = %v, exit = %d", result.Error, result.ExitCode)
+	}
+	if !strings.Contains(result.Stdout, "finished") {
+		t.Errorf("Stdout = %q, want command to run to completion", result.Stdout)
+	}
+	if elapsed := time.Since(start); elapsed < 250*time.Millisecond {
+		t.Errorf("RunHostCommand() returned after %v, before the command finished", elapsed)
 	}
 }
 

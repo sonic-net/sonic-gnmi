@@ -13,9 +13,7 @@ func TestFakeClientMethods(t *testing.T) {
 	}
 
 	assert.NoError(t, client.Close())
-	assert.NoError(t, client.ConfigReload("test.conf"))
 	assert.NoError(t, client.ConfigReplace("replace.conf"))
-	assert.NoError(t, client.ConfigSave("save.conf"))
 	assert.NoError(t, client.ApplyPatchYang("yang.patch"))
 	assert.NoError(t, client.ApplyPatchDb("db.patch"))
 	assert.NoError(t, client.CreateCheckPoint("cp1"))

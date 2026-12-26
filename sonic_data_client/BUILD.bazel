@@ -38,6 +38,7 @@ go_library(
         "//common_utils",
         "//internal/localredis",
         "//internal/redisopts",
+        "//pkg/configsave",
         "//proto",
         "//sonic_db_config",
         "//sonic_service_client",
@@ -71,6 +72,7 @@ native_go_test(
     ],
     embed = [":sonic_data_client"],
     deps = [
+        "//pkg/configsave",
         "//proto",
         "//sonic_db_config",
         "//sonic_service_client",
