@@ -1,0 +1,31 @@
+load("//tools/bazel:native_test.bzl", "native_go_test")
+load("//tools/bazel:source_files.bzl", "source_files")
+
+native_go_test(
+    name = "transl_sub_test",
+    srcs = ["transl_sub_test.go"],
+    deps = [
+        "//gnmi_server",
+        "//proto",
+        "//proto/gnoi",
+        "//sonic_data_client",
+        "//sonic_db_config",
+        "//testdata/tls",
+        "@com_github_golang_protobuf//proto",
+        "@com_github_openconfig_gnmi//client",
+        "@com_github_openconfig_gnmi//client/gnmi",
+        "@com_github_openconfig_gnmi//path",
+        "@com_github_openconfig_gnmi//proto/gnmi",
+        "@com_github_openconfig_gnmi//proto/gnmi_ext",
+        "@com_github_openconfig_ygot//ygot",
+        "@com_github_redis_go_redis_v9//:go-redis",
+        "@com_github_workiva_go_datastructures//queue",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials",
+        "@org_golang_google_grpc//status",
+        "@sonic_mgmt_common//translib",
+    ],
+)
+
+source_files()

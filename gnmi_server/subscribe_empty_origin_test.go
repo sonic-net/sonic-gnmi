@@ -42,9 +42,11 @@ func TestSubscribeEmptyOriginEmptyTarget(t *testing.T) {
 			}
 			req := &gnmipb.SubscribeRequest{Request: &gnmipb.SubscribeRequest_Subscribe{
 				Subscribe: &gnmipb.SubscriptionList{
-					Mode:         mode,
-					Prefix:       &gnmipb.Path{}, // no origin, no target
-					Subscription: []*gnmipb.Subscription{{Path: strToPath("/openconfig-acl:acl/acl-sets")}},
+					Mode:   mode,
+					Prefix: &gnmipb.Path{}, // no origin, no target
+					Subscription: []*gnmipb.Subscription{{
+						Path: &gnmipb.Path{Elem: []*gnmipb.PathElem{{Name: "openconfig-acl:acl"}, {Name: "acl-sets"}}},
+					}},
 				}}}
 			if err := stream.Send(req); err != nil {
 				t.Fatalf("Send failed: %v", err)

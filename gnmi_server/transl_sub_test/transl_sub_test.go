@@ -1,10 +1,12 @@
-package gnmi
+package transl_sub_test
 
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -15,16 +17,29 @@ import (
 	"github.com/Workiva/go-datastructures/queue"
 	"github.com/golang/protobuf/proto"
 	"github.com/openconfig/gnmi/client"
+	_ "github.com/openconfig/gnmi/client/gnmi"
 	gnmipath "github.com/openconfig/gnmi/path"
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
 	extnpb "github.com/openconfig/gnmi/proto/gnmi_ext"
 	"github.com/openconfig/ygot/ygot"
+	"github.com/redis/go-redis/v9"
+	gnmi "github.com/sonic-net/sonic-gnmi/gnmi_server"
 	spb "github.com/sonic-net/sonic-gnmi/proto"
 	spb_gnoi "github.com/sonic-net/sonic-gnmi/proto/gnoi"
+	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	dbconfig "github.com/sonic-net/sonic-gnmi/sonic_db_config"
+	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 )
+
+func init() {
+	// Inform gNMI server to use redis tcp localhost connection
+	sdc.UseRedisLocalTcpPort = true
+	os.Setenv("UNIT_TEST", "1")
+}
 
 // This file contains subscription test cases for translib managed paths
 
@@ -38,11 +53,10 @@ const (
 )
 
 func TestTranslSubscribe(t *testing.T) {
-	// TODO: Re-enable after fixing port conflict (issue #613)
-	t.Skip("Flaky due to hardcoded port 8081 conflict; port may still be in use from a prior test. Tracking: https://github.com/sonic-net/sonic-gnmi/issues/613")
-	s := createServer(t, 8081)
+	s := createServer(t, 0)
 	go runServer(t, s)
-	defer s.s.Stop()
+	defer s.ForceStop()
+	port := int(s.Port())
 
 	prepareDbTranslib(t)
 
@@ -51,7 +65,7 @@ func TestTranslSubscribe(t *testing.T) {
 			Mode:         ONCE,
 			Prefix:       strToPath("openconfig:/"),
 			Subscription: []*gnmipb.Subscription{{Path: strToPath("/openconfig-acl:acl/acl-sets")}}}
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 		sub.Verify(client.Sync{})
 	})
 
@@ -60,7 +74,7 @@ func TestTranslSubscribe(t *testing.T) {
 			Mode:         ONCE,
 			Prefix:       strToPath("invalid:/"),
 			Subscription: []*gnmipb.Subscription{{Path: strToPath("/openconfig-acl:acl/acl-sets")}}}
-		sub := doSubscribe(t, req, codes.Unimplemented)
+		sub := doSubscribe(t, port, req, codes.Unimplemented)
 		sub.Verify()
 	})
 
@@ -69,7 +83,7 @@ func TestTranslSubscribe(t *testing.T) {
 			Mode:         ONCE,
 			Prefix:       strToPath("/"),
 			Subscription: []*gnmipb.Subscription{{Path: strToPath("/openconfig-acl:acl/acl-sets")}}}
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 		sub.Verify(client.Sync{})
 	})
 
@@ -78,7 +92,7 @@ func TestTranslSubscribe(t *testing.T) {
 			Mode:         ONCE,
 			Prefix:       strToPath("/"),
 			Subscription: []*gnmipb.Subscription{{Path: strToPath("openconfig:/openconfig-acl:acl/acl-sets")}}}
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 		sub.Verify(client.Sync{})
 	})
 
@@ -87,7 +101,7 @@ func TestTranslSubscribe(t *testing.T) {
 			Mode:         ONCE,
 			Prefix:       strToPath("openconfig:/"),
 			Subscription: []*gnmipb.Subscription{{Path: strToPath("xxx:/openconfig-acl:acl/acl-sets")}}}
-		sub := doSubscribe(t, req, codes.InvalidArgument)
+		sub := doSubscribe(t, port, req, codes.InvalidArgument)
 		sub.Verify()
 	})
 
@@ -99,7 +113,7 @@ func TestTranslSubscribe(t *testing.T) {
 				{Path: strToPath("openconfig:/openconfig-acl:acl/acl-sets")},
 				{Path: strToPath("closeconfig:/openconfig-interfaces/interfaces")},
 			}}
-		sub := doSubscribe(t, req, codes.Unimplemented)
+		sub := doSubscribe(t, port, req, codes.Unimplemented)
 		sub.Verify()
 	})
 
@@ -118,8 +132,8 @@ func TestTranslSubscribe(t *testing.T) {
 	aclAllDeletePb := strToPath("/openconfig-acl:acl/acl-sets")
 
 	t.Run("ONCE", func(t *testing.T) {
-		defer doSet(t, aclAllDeletePb)
-		doSet(t, acl1CreatePb)
+		defer doSet(t, port, aclAllDeletePb)
+		doSet(t, port, acl1CreatePb)
 
 		req := &gnmipb.SubscriptionList{
 			Mode:   ONCE,
@@ -128,7 +142,7 @@ func TestTranslSubscribe(t *testing.T) {
 				{Path: strToPath("/openconfig-acl:acl/acl-sets/acl-set")},
 			}}
 
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 		sub.Verify(
 			Updated("/openconfig"+acl1Path+"/name", "ONE"),
 			Updated("/openconfig"+acl1Path+"/type", "ACL_IPV4"),
@@ -141,7 +155,7 @@ func TestTranslSubscribe(t *testing.T) {
 	})
 
 	t.Run("POLL", func(t *testing.T) {
-		defer doSet(t, aclAllDeletePb)
+		defer doSet(t, port, aclAllDeletePb)
 
 		t.Logf("Start POLL subscription for ACL config container")
 		req := &gnmipb.SubscriptionList{
@@ -150,14 +164,14 @@ func TestTranslSubscribe(t *testing.T) {
 			Subscription: []*gnmipb.Subscription{
 				{Path: strToPath("/openconfig-acl:acl/acl-sets/acl-set[name=*][type=*]/config")},
 			}}
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 
 		t.Logf("Verify empty initial updates")
 		sub.Verify(client.Sync{})
 
 		t.Logf("Create ACl1")
 		time.Sleep(2 * time.Second)
-		doSet(t, acl1CreatePb)
+		doSet(t, port, acl1CreatePb)
 
 		t.Logf("Verify poll updates include ACL1 data")
 		sub.Poll()
@@ -169,7 +183,7 @@ func TestTranslSubscribe(t *testing.T) {
 
 		t.Logf("Create ACL2")
 		time.Sleep(2 * time.Second)
-		doSet(t, acl2CreatePb)
+		doSet(t, port, acl2CreatePb)
 
 		t.Logf("Verify poll updates include both ACL1 and ACL2 data")
 		sub.Poll()
@@ -184,7 +198,7 @@ func TestTranslSubscribe(t *testing.T) {
 
 		t.Logf("Delete ACL2")
 		time.Sleep(2 * time.Second)
-		doSet(t, acl2DeletePb)
+		doSet(t, port, acl2DeletePb)
 
 		t.Logf("Verify poll updates now include ACL1 data only")
 		sub.Poll()
@@ -196,7 +210,7 @@ func TestTranslSubscribe(t *testing.T) {
 	})
 
 	t.Run("ONCHANGE", func(t *testing.T) {
-		defer doSet(t, aclAllDeletePb)
+		defer doSet(t, port, aclAllDeletePb)
 
 		t.Logf("Start ON_CHANGE subscription for ACL config container")
 		req := &gnmipb.SubscriptionList{
@@ -205,13 +219,13 @@ func TestTranslSubscribe(t *testing.T) {
 			Subscription: []*gnmipb.Subscription{
 				{Path: strToPath("/acl-set[name=*][type=*]/config"), Mode: ON_CHANGE},
 			}}
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 
 		t.Logf("Verify no initial updates")
 		sub.Verify(client.Sync{})
 
 		t.Logf("Create ACL2")
-		doSet(t, acl2CreatePb)
+		doSet(t, port, acl2CreatePb)
 
 		t.Logf("Verify update notifications for ACL2 data")
 		sub.Verify(
@@ -221,7 +235,7 @@ func TestTranslSubscribe(t *testing.T) {
 		)
 
 		t.Logf("Create ACL1 and delete description of ACL2")
-		doSet(t, acl1CreatePb, acl2DescDeletePb)
+		doSet(t, port, acl1CreatePb, acl2DescDeletePb)
 
 		t.Logf("Verify delete notification for ACL2 description and updates for ACL1 data")
 		sub.Verify(
@@ -231,7 +245,7 @@ func TestTranslSubscribe(t *testing.T) {
 		)
 
 		t.Logf("Delete ACL1 and set description for ACL2")
-		doSet(t, acl2DescUpdatePb, acl1DeletePb)
+		doSet(t, port, acl2DescUpdatePb, acl1DeletePb)
 
 		t.Logf("Verify delete for ACL1 and update for ACL2 description")
 		sub.Verify(
@@ -248,16 +262,16 @@ func TestTranslSubscribe(t *testing.T) {
 			Subscription: []*gnmipb.Subscription{
 				{Path: strToPath("/openconfig-interfaces:interfaces/interface[name=*]"), Mode: ON_CHANGE},
 			}}
-		sub := doSubscribe(t, req, codes.InvalidArgument)
+		sub := doSubscribe(t, port, req, codes.InvalidArgument)
 		sub.Verify()
 	})
 
 	sampleInterval := 25 * time.Second
 
 	t.Run("SAMPLE", func(t *testing.T) {
-		defer doSet(t, aclAllDeletePb)
+		defer doSet(t, port, aclAllDeletePb)
 		t.Logf("Create ACL1")
-		doSet(t, acl1CreatePb)
+		doSet(t, port, acl1CreatePb)
 
 		t.Logf("Start SAMPLE subscription for ACL state container.. interval=%v", sampleInterval)
 		req := &gnmipb.SubscriptionList{
@@ -270,7 +284,7 @@ func TestTranslSubscribe(t *testing.T) {
 					SampleInterval: uint64(sampleInterval.Nanoseconds()),
 				},
 			}}
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 
 		t.Logf("Verify initial updates include ACL1 data only")
 		sub.Verify(
@@ -280,7 +294,7 @@ func TestTranslSubscribe(t *testing.T) {
 		)
 
 		t.Logf("Create ACL2")
-		doSet(t, acl2CreatePb)
+		doSet(t, port, acl2CreatePb)
 
 		t.Logf("Verify updates include both ACL data, for 3 intervals")
 		for i := 1; i <= 3; i++ {
@@ -296,7 +310,7 @@ func TestTranslSubscribe(t *testing.T) {
 		}
 
 		t.Logf("Delete ACL1 and description of ACL2")
-		doSet(t, acl1DeletePb, acl2DescDeletePb)
+		doSet(t, port, acl1DeletePb, acl2DescDeletePb)
 
 		t.Logf("Verify next iteration includes deletes and updates (for remaining ACL2 data)")
 		sub.VerifyT(sampleInterval - 3*time.Second)
@@ -316,9 +330,9 @@ func TestTranslSubscribe(t *testing.T) {
 	})
 
 	t.Run("SAMPLE_suppress_redundant", func(t *testing.T) {
-		defer doSet(t, aclAllDeletePb)
+		defer doSet(t, port, aclAllDeletePb)
 		t.Logf("Create ACL1 and ACL2")
-		doSet(t, acl1CreatePb, acl2CreatePb)
+		doSet(t, port, acl1CreatePb, acl2CreatePb)
 
 		t.Logf("Start SAMPLE subscription for ACL config container.. interval=%v, suppress_redundant=true", sampleInterval)
 		req := &gnmipb.SubscriptionList{
@@ -332,7 +346,7 @@ func TestTranslSubscribe(t *testing.T) {
 					SuppressRedundant: true,
 				},
 			}}
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 
 		t.Logf("Verify initial updates")
 		sub.Verify(
@@ -348,7 +362,7 @@ func TestTranslSubscribe(t *testing.T) {
 		sub.VerifyT(sampleInterval + 3*time.Second)
 
 		t.Logf("Delete ACL1 and update ACL2 description")
-		doSet(t, acl1DeletePb, acl2DescUpdatePb)
+		doSet(t, port, acl1DeletePb, acl2DescUpdatePb)
 
 		t.Logf("Verify next iteration includes deletes and updates for modified paths only")
 		sub.VerifyT(
@@ -358,7 +372,7 @@ func TestTranslSubscribe(t *testing.T) {
 		)
 
 		t.Logf("Delete ACL2 description")
-		doSet(t, acl2DescDeletePb)
+		doSet(t, port, acl2DescDeletePb)
 
 		t.Logf("Verify next iteration includes description delete only")
 		sub.VerifyT(
@@ -371,9 +385,9 @@ func TestTranslSubscribe(t *testing.T) {
 	})
 
 	t.Run("SAMPLE_leaf", func(t *testing.T) {
-		defer doSet(t, aclAllDeletePb)
+		defer doSet(t, port, aclAllDeletePb)
 		t.Logf("Create ACL2")
-		doSet(t, acl2CreatePb)
+		doSet(t, port, acl2CreatePb)
 
 		t.Logf("Start SAMPLE subscription for ACL description.. interval=%v, updates_only=true", sampleInterval)
 		req := &gnmipb.SubscriptionList{
@@ -387,7 +401,7 @@ func TestTranslSubscribe(t *testing.T) {
 					SampleInterval: uint64(sampleInterval.Nanoseconds()),
 				},
 			}}
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 
 		t.Logf("Verify empty initial updates, due to updates_only")
 		sub.Verify(client.Sync{})
@@ -399,7 +413,7 @@ func TestTranslSubscribe(t *testing.T) {
 		)
 
 		t.Logf("Update ACL2 description")
-		doSet(t, acl2DescUpdatePb)
+		doSet(t, port, acl2DescUpdatePb)
 
 		t.Logf("Verify next iteration has the updated description")
 		sub.VerifyT(sampleInterval - 3*time.Second)
@@ -408,7 +422,7 @@ func TestTranslSubscribe(t *testing.T) {
 		)
 
 		t.Logf("Delete ACL2")
-		doSet(t, acl2DeletePb)
+		doSet(t, port, acl2DeletePb)
 
 		t.Logf("Verify next iteration has delete notification")
 		sub.VerifyT(sampleInterval - 3*time.Second)
@@ -432,12 +446,12 @@ func TestTranslSubscribe(t *testing.T) {
 					SampleInterval: uint64(time.Millisecond.Nanoseconds()),
 				},
 			}}
-		sub := doSubscribe(t, req, codes.InvalidArgument)
+		sub := doSubscribe(t, port, req, codes.InvalidArgument)
 		sub.Verify()
 	})
 
 	t.Run("SAMPLE_no_interval", func(t *testing.T) {
-		defer doSet(t, aclAllDeletePb)
+		defer doSet(t, port, aclAllDeletePb)
 
 		t.Logf("Start SAMPLE subscription for ACL description.. without setting SampleInterval")
 		req := &gnmipb.SubscriptionList{
@@ -449,13 +463,13 @@ func TestTranslSubscribe(t *testing.T) {
 					Path: strToPath("/acl-set/state/description"),
 				},
 			}}
-		sub := doSubscribe(t, req, codes.OK)
+		sub := doSubscribe(t, port, req, codes.OK)
 
 		t.Logf("Verify empty initial updates")
 		sub.Verify(client.Sync{})
 
 		t.Logf("Create ACL2")
-		doSet(t, acl2CreatePb)
+		doSet(t, port, acl2CreatePb)
 
 		t.Logf("Verify updates are received after default interval")
 		sub.VerifyT(
@@ -484,7 +498,7 @@ func TestTranslSubscribe(t *testing.T) {
 						Mode:           TARGET_DEFINED,
 						SampleInterval: uint64(interval.Nanoseconds()),
 					}}}
-			sub := doSubscribe(t, req, codes.OK)
+			sub := doSubscribe(t, port, req, codes.OK)
 
 			t.Logf("Verify initial updates includes all three data")
 			eth0Path := "/openconfig-interfaces:interfaces/interface[name=Ethernet0]"
@@ -532,7 +546,7 @@ func TestTranslSubscribe(t *testing.T) {
 					Mode:           TARGET_DEFINED,
 					SampleInterval: uint64(interval.Nanoseconds()),
 				}}}
-			sub := doSubscribe(t, req, codes.OK)
+			sub := doSubscribe(t, port, req, codes.OK)
 
 			t.Logf("Verify initial updates includes nodes from both state and counters containers")
 			sub.GlobCompare = true
@@ -569,7 +583,7 @@ func TestTranslSubscribe(t *testing.T) {
 						Mode:              ON_CHANGE,
 						HeartbeatInterval: uint64(hbInterval.Nanoseconds()),
 					}}}
-			sub := doSubscribe(t, req, codes.OK)
+			sub := doSubscribe(t, port, req, codes.OK)
 
 			t.Logf("Verify initial updates contains both data")
 			eth0Path := "/openconfig-interfaces:interfaces/interface[name=Ethernet0]"
@@ -598,7 +612,7 @@ func TestTranslSubscribe(t *testing.T) {
 					SuppressRedundant: true,
 					HeartbeatInterval: uint64(time.Millisecond.Nanoseconds()),
 				}}}
-			sub := doSubscribe(t, req, codes.InvalidArgument)
+			sub := doSubscribe(t, port, req, codes.InvalidArgument)
 			sub.Verify()
 		})
 
@@ -612,7 +626,7 @@ func TestTranslSubscribe(t *testing.T) {
 					Mode:              ON_CHANGE,
 					HeartbeatInterval: uint64(time.Millisecond.Nanoseconds()),
 				}}}
-			sub := doSubscribe(t, req, codes.InvalidArgument)
+			sub := doSubscribe(t, port, req, codes.InvalidArgument)
 			sub.Verify()
 		})
 
@@ -629,7 +643,7 @@ func TestTranslSubscribe(t *testing.T) {
 						}}},
 				Extension: []*extnpb.Extension{newBundleVersion(t, "0.0.0")},
 			}
-			sub := doSubscribeRaw(t, req, codes.OK)
+			sub := doSubscribeRaw(t, port, req, codes.OK)
 			sub.Verify(
 				Updated("/openconfig-interfaces:interfaces/interface[name=Ethernet0]/config/mtu", uint64(9100)),
 				Updated("/openconfig-interfaces:interfaces/interface[name=Ethernet0]/state/mtu", uint64(9100)),
@@ -649,7 +663,7 @@ func TestTranslSubscribe(t *testing.T) {
 						}}},
 				Extension: []*extnpb.Extension{newBundleVersion(t, "100.0.0")},
 			}
-			sub := doSubscribeRaw(t, req, codes.InvalidArgument)
+			sub := doSubscribeRaw(t, port, req, codes.InvalidArgument)
 			sub.Verify()
 		})*/
 }
@@ -686,14 +700,14 @@ type testSubscriber struct {
 	GlobCompare bool // treat expected paths as glob patterns in Verify()
 }
 
-func doSubscribe(t *testing.T, subReq *gnmipb.SubscriptionList, exStatus codes.Code) *testSubscriber {
+func doSubscribe(t *testing.T, port int, subReq *gnmipb.SubscriptionList, exStatus codes.Code) *testSubscriber {
 	t.Helper()
 	req := &gnmipb.SubscribeRequest{
 		Request: &gnmipb.SubscribeRequest_Subscribe{Subscribe: subReq}}
-	return doSubscribeRaw(t, req, exStatus)
+	return doSubscribeRaw(t, port, req, exStatus)
 }
 
-func doSubscribeRaw(t *testing.T, req *gnmipb.SubscribeRequest, exStatus codes.Code) *testSubscriber {
+func doSubscribeRaw(t *testing.T, port int, req *gnmipb.SubscribeRequest, exStatus codes.Code) *testSubscriber {
 	t.Helper()
 	q, err := client.NewQuery(req)
 	if err != nil {
@@ -708,7 +722,7 @@ func doSubscribeRaw(t *testing.T, req *gnmipb.SubscribeRequest, exStatus codes.C
 
 	t.Cleanup(sub.close)
 
-	q.Addrs = []string{"127.0.0.1:8081"}
+	q.Addrs = []string{fmt.Sprintf("127.0.0.1:%d", port)}
 	q.TLS = &tls.Config{InsecureSkipVerify: true}
 	q.NotificationHandler = func(n client.Notification) error {
 		//fmt.Printf(">>>> %#v\n", n)
@@ -864,7 +878,7 @@ func (sub *testSubscriber) compareNoti(n, exp client.Notification) bool {
 	return expVal == nil || reflect.DeepEqual(val, expVal)
 }
 
-func doSet(t *testing.T, data ...interface{}) {
+func doSet(t *testing.T, port int, data ...interface{}) {
 	t.Helper()
 	req := &gnmipb.SetRequest{}
 	for _, v := range data {
@@ -878,7 +892,7 @@ func doSet(t *testing.T, data ...interface{}) {
 		}
 	}
 
-	client := gnmipb.NewGNMIClient(createClient(t, 8081))
+	client := gnmipb.NewGNMIClient(createClient(t, port))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -938,11 +952,10 @@ func newBundleVersion(t *testing.T, version string) *extnpb.Extension {
 }
 
 func TestDebugSubscribePreferences(t *testing.T) {
-	// TODO: Re-enable after fixing port conflict (issue #614)
-	t.Skip("Flaky due to hardcoded port 8081 conflict; port may still be in use from a prior test. Tracking: https://github.com/sonic-net/sonic-gnmi/issues/614")
-	s := createServer(t, 8081)
+	s := createServer(t, 0)
 	go runServer(t, s)
-	defer s.s.Stop()
+	defer s.ForceStop()
+	port := int(s.Port())
 
 	/*
 		ifTop := &spb_gnoi.SubscribePreference{
@@ -977,14 +990,14 @@ func TestDebugSubscribePreferences(t *testing.T) {
 	}
 
 	t.Run("invalid_path", func(t *testing.T) {
-		_, err := getSubscribePreferences(t, nil)
+		_, err := getSubscribePreferences(t, port, nil)
 		if res, _ := status.FromError(err); res.Code() != codes.InvalidArgument {
 			t.Fatalf("Expecting InvalidArgument error; got %v", err)
 		}
 	})
 
 	t.Run("unknown_path", func(t *testing.T) {
-		_, err := getSubscribePreferences(t, strToPath("/unknown"))
+		_, err := getSubscribePreferences(t, port, strToPath("/unknown"))
 		if res, _ := status.FromError(err); res.Code() != codes.InvalidArgument {
 			t.Fatalf("Expecting InvalidArgument error; got %v", err)
 		}
@@ -992,38 +1005,38 @@ func TestDebugSubscribePreferences(t *testing.T) {
 
 	/*
 		t.Run("onchange_supported", func(t *testing.T) {
-			verifySubscribePreferences(t,
+			verifySubscribePreferences(t, port,
 				[]*gnmipb.Path{ifMtu.Path},
 				[]*spb_gnoi.SubscribePreference{ifMtu})
 		})
 
 		t.Run("onchange_unsupported", func(t *testing.T) {
-			verifySubscribePreferences(t,
+			verifySubscribePreferences(t, port,
 				[]*gnmipb.Path{ifStat.Path},
 				[]*spb_gnoi.SubscribePreference{ifStat})
 		})
 
 		t.Run("onchange_mixed", func(t *testing.T) {
-			verifySubscribePreferences(t,
+			verifySubscribePreferences(t, port,
 				[]*gnmipb.Path{ifTop.Path},
 				[]*spb_gnoi.SubscribePreference{ifTop, ifStat})
 		})*/
 
 	t.Run("nondb_path", func(t *testing.T) {
-		verifySubscribePreferences(t,
+		verifySubscribePreferences(t, port,
 			[]*gnmipb.Path{yanglib.Path},
 			[]*spb_gnoi.SubscribePreference{yanglib})
 	})
 
 	t.Run("unprefixed_path", func(t *testing.T) {
-		verifySubscribePreferences(t,
+		verifySubscribePreferences(t, port,
 			[]*gnmipb.Path{strToPath("/acl/acl-sets/acl-set/config")},
 			[]*spb_gnoi.SubscribePreference{aclConfig})
 	})
 
 	/*
 		t.Run("multiple_paths", func(t *testing.T) {
-			verifySubscribePreferences(t,
+			verifySubscribePreferences(t, port,
 				[]*gnmipb.Path{yanglib.Path, ifTop.Path, aclConfig.Path},
 				[]*spb_gnoi.SubscribePreference{yanglib, ifTop, ifStat, aclConfig})
 		})*/
@@ -1042,9 +1055,9 @@ func TestDebugSubscribePreferences_dummy(t *testing.T) {
 	}
 }
 
-func getSubscribePreferences(t *testing.T, paths ...*gnmipb.Path) ([]*spb_gnoi.SubscribePreference, error) {
+func getSubscribePreferences(t *testing.T, port int, paths ...*gnmipb.Path) ([]*spb_gnoi.SubscribePreference, error) {
 	t.Helper()
-	client := spb_gnoi.NewDebugClient(createClient(t, 8081))
+	client := spb_gnoi.NewDebugClient(createClient(t, port))
 	stream, err := client.GetSubscribePreferences(
 		context.Background(),
 		&spb_gnoi.SubscribePreferencesReq{Path: paths},
@@ -1067,9 +1080,9 @@ func getSubscribePreferences(t *testing.T, paths ...*gnmipb.Path) ([]*spb_gnoi.S
 	return prefs, nil
 }
 
-func verifySubscribePreferences(t *testing.T, paths []*gnmipb.Path, exp []*spb_gnoi.SubscribePreference) {
+func verifySubscribePreferences(t *testing.T, port int, paths []*gnmipb.Path, exp []*spb_gnoi.SubscribePreference) {
 	t.Helper()
-	resp, err := getSubscribePreferences(t, paths...)
+	resp, err := getSubscribePreferences(t, port, paths...)
 	if err != nil {
 		t.Fatalf("GetSubscribePreferences returned error: %v", err)
 	}
@@ -1092,4 +1105,133 @@ func prefsText(prefs []*spb_gnoi.SubscribePreference) string {
 		s = append(s, proto.MarshalTextString(p))
 	}
 	return "[\n" + strings.Join(s, "\n") + "]"
+}
+
+func createClient(t *testing.T, port int) *grpc.ClientConn {
+	t.Helper()
+	cred := credentials.NewTLS(&tls.Config{InsecureSkipVerify: true})
+	conn, err := grpc.Dial(
+		fmt.Sprintf("127.0.0.1:%d", port),
+		grpc.WithTransportCredentials(cred),
+	)
+	if err != nil {
+		t.Fatalf("Dialing to :%d failed: %v", port, err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func createServer(t *testing.T, port int64) *gnmi.Server {
+	t.Helper()
+	certificate, err := testcert.NewCert()
+	if err != nil {
+		t.Fatalf("could not load server key pair: %s", err)
+	}
+	tlsCfg := &tls.Config{
+		ClientAuth:   tls.RequestClientCert,
+		Certificates: []tls.Certificate{certificate},
+	}
+
+	tlsOpts := []grpc.ServerOption{grpc.Creds(credentials.NewTLS(tlsCfg))}
+	cfg := &gnmi.Config{
+		Port:                port,
+		EnableTranslibWrite: true,
+		EnableNativeWrite:   true,
+		Threshold:           100,
+		ImgDir:              "/tmp",
+	}
+	s, err := gnmi.NewServer(cfg, tlsOpts, nil)
+	if err != nil {
+		t.Errorf("Failed to create gNMI server: %v", err)
+	}
+	return s
+}
+
+func runServer(t *testing.T, s *gnmi.Server) {
+	err := s.Serve() // blocks until close
+	if err != nil {
+		t.Fatalf("gRPC server err: %v", err)
+	}
+}
+
+func getRedisClientN(t *testing.T, n int, namespace string) *redis.Client {
+	addr, err := dbconfig.GetDbTcpAddr("COUNTERS_DB", namespace)
+	if err != nil {
+		t.Fatalf("failed to get addr %v", err)
+	}
+	rclient := redis.NewClient(&redis.Options{
+		Network:     "tcp",
+		Addr:        addr,
+		Password:    "", // no password set
+		DB:          n,
+		DialTimeout: 0,
+	})
+	_, err = rclient.Ping(context.Background()).Result()
+	if err != nil {
+		t.Fatalf("failed to connect to redis server %v", err)
+	}
+	return rclient
+}
+
+func getRedisClient(t *testing.T, namespace string) *redis.Client {
+	db, err := dbconfig.GetDbId("COUNTERS_DB", namespace)
+	if err != nil {
+		t.Fatalf("failed to get db %v", err)
+	}
+	return getRedisClientN(t, db, namespace)
+}
+
+func loadDBNotStrict(t *testing.T, rclient *redis.Client, mpi map[string]interface{}) {
+	for key, fv := range mpi {
+		switch fv.(type) {
+		case map[string]interface{}:
+			rclient.HMSet(context.Background(), key, fv.(map[string]interface{})).Result()
+		}
+	}
+}
+
+func prepareDbTranslib(t *testing.T) {
+	ns, _ := dbconfig.GetDbDefaultNamespace()
+	rclient := getRedisClient(t, ns)
+	rclient.FlushDB(context.Background())
+	defer rclient.Close()
+
+	// Enable notifications on the same scoped connection used by this fixture.
+	err := rclient.ConfigSet(context.Background(), "notify-keyspace-events", "KEA").Err()
+	if err != nil {
+		t.Fatal("failed to enable redis keyspace notification ", err)
+	}
+
+	fileName := "../../testdata/db_dump.json"
+	countersPortNameMapByte, err := os.ReadFile(fileName)
+	if err != nil {
+		t.Fatalf("read file %v err: %v", fileName, err)
+	}
+	var rj []map[string]interface{}
+	json.Unmarshal(countersPortNameMapByte, &rj)
+	for n, v := range rj {
+		rclient := getRedisClientN(t, n, ns)
+		loadDBNotStrict(t, rclient, v)
+		rclient.Close()
+	}
+}
+
+func pathToString(q client.Path) string {
+	qq := make(client.Path, len(q))
+	copy(qq, q)
+	// Escape all slashes within a path element. ygot.StringToPath will handle
+	// these escapes.
+	for i, e := range qq {
+		qq[i] = strings.Replace(e, "/", "\\/", -1)
+	}
+	return strings.Join(qq, "/")
+}
+
+func newPbUpdate(path, value string) *gnmipb.Update {
+	p, _ := ygot.StringToStructuredPath(path)
+	v := &gnmipb.TypedValue_JsonIetfVal{JsonIetfVal: []byte(value)}
+	return &gnmipb.Update{
+		Path: p,
+		Val:  &gnmipb.TypedValue{Value: v},
+	}
 }
