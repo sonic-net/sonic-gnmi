@@ -1138,7 +1138,7 @@ func (s *Server) Get(ctx context.Context, req *gnmipb.GetRequest) (*gnmipb.GetRe
 		req.Path = newPaths
 	}
 
-	if _, err := s.checkPathAccess(ctx, rpcGet, req.GetPrefix(), req.GetPath(), gnsi_pathz_pb.Mode_MODE_READ); err != nil {
+	if _, err := s.checkPathAccess(ctx, req.GetPrefix(), req.GetPath(), gnsi_pathz_pb.Mode_MODE_READ); err != nil {
 		return nil, err
 	}
 
@@ -1354,7 +1354,7 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 		if len(req.GetUnionReplace()) != 0 {
 			return nil, status.Error(codes.Unimplemented, "Union replace is not supported with path authorization")
 		}
-		if restricted, err = s.checkPathAccess(ctx, rpcSet, prefix, paths, gnsi_pathz_pb.Mode_MODE_WRITE); err != nil {
+		if restricted, err = s.checkPathAccess(ctx, prefix, paths, gnsi_pathz_pb.Mode_MODE_WRITE); err != nil {
 			return nil, err
 		}
 	}

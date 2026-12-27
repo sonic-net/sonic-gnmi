@@ -116,7 +116,7 @@ func (p *Policy) Permits(cn string, req Request) bool {
 		return false
 	}
 	for _, path := range req.Paths {
-		elements, err := matcher.Elements(req.Route, req.Prefix, path)
+		elements, err := matcher.Elements(req.Prefix, path)
 		if err != nil {
 			return false
 		}

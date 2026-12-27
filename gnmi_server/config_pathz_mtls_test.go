@@ -202,19 +202,20 @@ func pathzDBPath(names ...string) *pb.Path {
 }
 
 // Legacy requests name the database in the prefix target; native requests
-// use origin "sonic-db" and put database and instance in the path.
+// use origin "sonic-db" and put database and instance in the path. Only
+// native requests can be permitted.
 type pathzForm struct {
 	name   string
 	prefix *pb.Path
 	path   func(names ...string) *pb.Path
 }
 
-var pathzForms = []pathzForm{
-	{"target", &pb.Path{Target: "CONFIG_DB"}, pathzDBPath},
-	{"origin", &pb.Path{Origin: "sonic-db"}, func(names ...string) *pb.Path {
+var (
+	pathzTarget = pathzForm{"target", &pb.Path{Target: "CONFIG_DB"}, pathzDBPath}
+	pathzOrigin = pathzForm{"origin", &pb.Path{Origin: "sonic-db"}, func(names ...string) *pb.Path {
 		return pathzDBPath(append([]string{"CONFIG_DB", "localhost"}, names...)...)
-	}},
-}
+	}}
+)
 
 const pathzDeadline = 5 * time.Second
 
@@ -291,9 +292,8 @@ func TestConfigPathzMTLSSonicDBPaths(t *testing.T) {
 	restricted := e.client(e.ca, pathzCNRestricted)
 	bystander := e.client(e.ca, pathzCNBystander)
 
-	for _, f := range pathzForms {
-		pathzExpect(t, f.name+" empty table", f.get(restricted, "PATHZ_TEST", "other"), false)
-	}
+	f := pathzOrigin
+	pathzExpect(t, "empty table", f.get(restricted, "PATHZ_TEST", "other"), false)
 
 	e.rules(map[string][]string{
 		"read":        {"/PATHZ_TEST[key=allowed]", "READ", "PERMIT"},
@@ -301,34 +301,29 @@ func TestConfigPathzMTLSSonicDBPaths(t *testing.T) {
 		"deny-secret": {"/PATHZ_TEST[key=allowed]/secret", "READ", "DENY"},
 		"wildcard":    {"/PATHZ_WILD[key=*|ok]", "READ", "PERMIT"},
 	})
-	for _, f := range pathzForms {
-		t.Run(f.name, func(t *testing.T) {
-			if err := f.get(restricted, "PATHZ_TEST", "allowed"); status.Code(err) != codes.PermissionDenied {
-				// The key is an ancestor of a DENY rule, so it is denied as a whole.
-				t.Errorf("ancestor of DENY: %v, want PermissionDenied", err)
-			}
-			pathzExpect(t, "prefix coverage", f.get(restricted, "PATHZ_TEST", "allowed", "f"), false)
-			pathzExpect(t, "DENY wins over covering PERMIT", f.get(restricted, "PATHZ_TEST", "allowed", "secret"), true)
-			pathzExpect(t, "other key", f.get(restricted, "PATHZ_TEST", "other"), true)
-			pathzExpect(t, "missing key is not an oracle", f.get(restricted, "PATHZ_TEST", "missing"), true)
-			pathzExpect(t, "table", f.get(restricted, "PATHZ_TEST"), true)
-			pathzExpect(t, "request wildcard", f.get(restricted, "PATHZ_TEST", "*"), true)
-			pathzExpect(t, "wildcard rule", f.get(restricted, "PATHZ_WILD", "a", "ok"), false)
-			pathzExpect(t, "wildcard rule other tail", f.get(restricted, "PATHZ_WILD", "a", "no"), true)
-			pathzExpect(t, "Subscribe allowed", f.subscribeOnce(restricted, "PATHZ_TEST", "allowed", "f"), false)
-			pathzExpect(t, "Subscribe denied", f.subscribeOnce(restricted, "PATHZ_TEST", "other"), true)
-			// Without an origin, Set goes to translib, which rules never cover.
-			pathzExpect(t, "Set allowed", f.del(restricted, "PATHZ_TEST", "allowed", "f"), f.name == "target")
-			pathzExpect(t, "Set denied", f.del(restricted, "PATHZ_TEST", "other"), true)
-			pathzExpect(t, "Set needs WRITE rule", f.del(restricted, "PATHZ_WILD", "a", "ok"), true)
-			pathzExpect(t, "client without rules", f.get(bystander, "PATHZ_TEST", "other"), false)
-		})
+	if err := f.get(restricted, "PATHZ_TEST", "allowed"); status.Code(err) != codes.PermissionDenied {
+		// The key is an ancestor of a DENY rule, so it is denied as a whole.
+		t.Errorf("ancestor of DENY: %v, want PermissionDenied", err)
 	}
+	pathzExpect(t, "prefix coverage", f.get(restricted, "PATHZ_TEST", "allowed", "f"), false)
+	pathzExpect(t, "DENY wins over covering PERMIT", f.get(restricted, "PATHZ_TEST", "allowed", "secret"), true)
+	pathzExpect(t, "other key", f.get(restricted, "PATHZ_TEST", "other"), true)
+	pathzExpect(t, "missing key is not an oracle", f.get(restricted, "PATHZ_TEST", "missing"), true)
+	pathzExpect(t, "table", f.get(restricted, "PATHZ_TEST"), true)
+	pathzExpect(t, "request wildcard", f.get(restricted, "PATHZ_TEST", "*"), true)
+	pathzExpect(t, "wildcard rule", f.get(restricted, "PATHZ_WILD", "a", "ok"), false)
+	pathzExpect(t, "wildcard rule other tail", f.get(restricted, "PATHZ_WILD", "a", "no"), true)
+	pathzExpect(t, "Subscribe allowed", f.subscribeOnce(restricted, "PATHZ_TEST", "allowed", "f"), false)
+	pathzExpect(t, "Subscribe denied", f.subscribeOnce(restricted, "PATHZ_TEST", "other"), true)
+	pathzExpect(t, "Set allowed", f.del(restricted, "PATHZ_TEST", "allowed", "f"), false)
+	pathzExpect(t, "Set denied", f.del(restricted, "PATHZ_TEST", "other"), true)
+	pathzExpect(t, "Set needs WRITE rule", f.del(restricted, "PATHZ_WILD", "a", "ok"), true)
+	pathzExpect(t, "client without rules", f.get(bystander, "PATHZ_TEST", "other"), false)
 
 	ctx, cancel := context.WithTimeout(context.Background(), pathzDeadline)
 	defer cancel()
 	_, err := restricted.Set(ctx, &pb.SetRequest{Prefix: &pb.Path{Origin: "sonic-db"}, UnionReplace: []*pb.Update{{
-		Path: pathzForms[1].path("PATHZ_TEST", "allowed", "f"),
+		Path: pathzOrigin.path("PATHZ_TEST", "allowed", "f"),
 		Val:  &pb.TypedValue{Value: &pb.TypedValue_JsonIetfVal{JsonIetfVal: []byte(`"x"`)}},
 	}}})
 	if status.Code(err) != codes.Unimplemented {
@@ -343,7 +338,7 @@ func TestConfigPathzMTLSSetReachesNativeWriter(t *testing.T) {
 	e := newPathzMTLSEnv(t, time.Hour)
 	restricted := e.client(e.ca, pathzCNRestricted)
 	e.rules(map[string][]string{"w": {"/PATHZ_TEST[key=allowed]/f", "WRITE", "PERMIT"}})
-	origin := pathzForms[1]
+	origin := pathzOrigin
 	pathzExpect(t, "Set other field", origin.del(restricted, "PATHZ_TEST", "allowed", "secret"), true)
 	err := origin.del(restricted, "PATHZ_TEST", "allowed", "f")
 	if pathzRejected(err) || !strings.Contains(err.Error(), "dbus") {
@@ -359,7 +354,7 @@ func TestConfigPathzMTLSAmbiguousShapesDenied(t *testing.T) {
 		"write": {"/PATHZ_TEST", "WRITE", "PERMIT"},
 		"deny":  {"/PATHZ_TEST[key=allowed]/f", "READ", "DENY"},
 	})
-	origin := pathzForms[1]
+	origin := pathzOrigin
 	pathzExpect(t, "plain", origin.get(restricted, "PATHZ_TEST", "other", "f"), false)
 	pathzExpect(t, "leaf-list spelling of a denied field", origin.get(restricted, "PATHZ_TEST", "allowed", "f@"), true)
 	pathzExpect(t, "slash", origin.del(restricted, "PATHZ_TEST", "other", "f/x"), true)
@@ -369,6 +364,20 @@ func TestConfigPathzMTLSAmbiguousShapesDenied(t *testing.T) {
 	pathzExpect(t, "key attribute", pathzGet(restricted, origin.prefix, keyed), true)
 	pathzExpect(t, "other instance", pathzGet(restricted, origin.prefix, pathzDBPath("CONFIG_DB", "asic0", "PATHZ_TEST", "other")), true)
 	pathzExpect(t, "namespace target", pathzGet(restricted, &pb.Path{Target: "CONFIG_DB/asic0"}, pathzDBPath("PATHZ_TEST", "other")), true)
+}
+
+func TestConfigPathzMTLSTargetLayoutDenied(t *testing.T) {
+	e := newPathzMTLSEnv(t, time.Hour)
+	restricted := e.client(e.ca, pathzCNRestricted)
+	bystander := e.client(e.ca, pathzCNBystander)
+	e.rules(map[string][]string{"read": {"/", "READ", "PERMIT"}, "write": {"/", "WRITE", "PERMIT"}})
+	f := pathzTarget
+	pathzExpect(t, "Get", f.get(restricted, "PATHZ_TEST", "allowed", "f"), true)
+	pathzExpect(t, "Set", f.del(restricted, "PATHZ_TEST", "allowed", "f"), true)
+	pathzExpect(t, "Subscribe", f.subscribeOnce(restricted, "PATHZ_TEST", "allowed", "f"), true)
+	nativeWithTarget := &pb.Path{Origin: "sonic-db", Target: "CONFIG_DB"}
+	pathzExpect(t, "Get with origin and target", pathzGet(restricted, nativeWithTarget, pathzOrigin.path("PATHZ_TEST", "allowed", "f")), true)
+	pathzExpect(t, "client without rules", f.get(bystander, "PATHZ_TEST", "allowed", "f"), false)
 }
 
 func TestConfigPathzMTLSOtherTargetsDenied(t *testing.T) {
@@ -399,13 +408,13 @@ func TestConfigPathzMTLSOtherTargetsDenied(t *testing.T) {
 			t.Errorf("%s bystander: %v, want access unchanged", name, err)
 		}
 	}
-	pathzExpect(t, "plain CONFIG_DB path with whole-database rule", pathzGet(restricted, &pb.Path{Target: "CONFIG_DB"}, pathzDBPath("PATHZ_TEST", "allowed")), false)
+	pathzExpect(t, "plain CONFIG_DB path with whole-database rule", pathzGet(restricted, pathzOrigin.prefix, pathzOrigin.path("PATHZ_TEST", "allowed")), false)
 }
 
 func TestConfigPathzMTLSLiveReload(t *testing.T) {
 	e := newPathzMTLSEnv(t, time.Hour)
 	restricted := e.client(e.ca, pathzCNRestricted)
-	f := pathzForms[0]
+	f := pathzOrigin
 	row := []string{"/PATHZ_TEST[key=other]", "READ", "PERMIT"}
 
 	e.rules(map[string][]string{"r": row})
@@ -430,40 +439,37 @@ func TestConfigPathzMTLSRejectsUntrustedCertificates(t *testing.T) {
 		"foreign CA":     e.client(otherCA, pathzCNRestricted),
 		"no certificate": e.client(nil, ""),
 	} {
-		if err := pathzForms[0].get(c, "PATHZ_TEST", "allowed", "f"); status.Code(err) != codes.Unavailable {
+		if err := pathzOrigin.get(c, "PATHZ_TEST", "allowed", "f"); status.Code(err) != codes.Unavailable {
 			t.Errorf("%s: Get %v, want a failed handshake", name, err)
 		}
 	}
 }
 
 func TestConfigPathzMTLSSubscribeRevocation(t *testing.T) {
-	for _, f := range pathzForms {
-		t.Run(f.name, func(t *testing.T) {
-			e := newPathzMTLSEnv(t, 300*time.Millisecond)
-			restricted := e.client(e.ca, pathzCNRestricted)
-			e.rules(map[string][]string{"r": {"/PATHZ_TEST[key=allowed]", "READ", "PERMIT"}})
+	f := pathzOrigin
+	e := newPathzMTLSEnv(t, 300*time.Millisecond)
+	restricted := e.client(e.ca, pathzCNRestricted)
+	e.rules(map[string][]string{"r": {"/PATHZ_TEST[key=allowed]", "READ", "PERMIT"}})
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			stream, err := restricted.Subscribe(ctx)
-			if err != nil {
-				t.Fatal(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stream, err := restricted.Subscribe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(pathzSubscribeRequest(f.prefix, pb.SubscriptionList_STREAM, f.path("PATHZ_TEST", "allowed", "f"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatalf("first stream response: %v", err)
+	}
+	e.rules(map[string][]string{"r": {"/PATHZ_TEST[key=allowed]", "READ", "DENY"}})
+	for {
+		if _, err := stream.Recv(); err != nil {
+			if status.Code(err) != codes.PermissionDenied {
+				t.Errorf("revoked stream ended with %v, want PermissionDenied", err)
 			}
-			if err := stream.Send(pathzSubscribeRequest(f.prefix, pb.SubscriptionList_STREAM, f.path("PATHZ_TEST", "allowed", "f"))); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := stream.Recv(); err != nil {
-				t.Fatalf("first stream response: %v", err)
-			}
-			e.rules(map[string][]string{"r": {"/PATHZ_TEST[key=allowed]", "READ", "DENY"}})
-			for {
-				if _, err := stream.Recv(); err != nil {
-					if status.Code(err) != codes.PermissionDenied {
-						t.Errorf("revoked stream ended with %v, want PermissionDenied", err)
-					}
-					return
-				}
-			}
-		})
+			return
+		}
 	}
 }

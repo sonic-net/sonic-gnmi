@@ -14,10 +14,9 @@ type Rule struct {
 }
 
 // Request is a gNMI request after the server has decided where it goes.
-// Origin selects the Matcher; Route is meaningful only to that Matcher.
+// Origin selects the Matcher.
 type Request struct {
 	Origin string
-	Route  string
 	Prefix *gnmipb.Path
 	Paths  []*gnmipb.Path
 	Mode   pathz.Mode
@@ -29,5 +28,5 @@ type Request struct {
 type Matcher interface {
 	ParseRule(Rule) ([]string, error)
 	// Elements returns an error for a path the matcher cannot judge.
-	Elements(route string, prefix, path *gnmipb.Path) ([]string, error)
+	Elements(prefix, path *gnmipb.Path) ([]string, error)
 }

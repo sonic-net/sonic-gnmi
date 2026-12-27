@@ -42,31 +42,30 @@ DENY rule covers both. Only the default namespace is supported.
 
 - A client without rules keeps existing access. If no `GNMI_PATHZ_RULE` row
   exists, no client is restricted.
-- A client with rules, or without a verified certificate, may use only SONiC DB
-  paths. OpenConfig and other translib requests, COUNTERS_DB virtual paths and
-  the targets `OTHERS`, `SHOW`, `OPERATIONAL` and `EVENTS` are denied.
-- Set must use origin `sonic-db`. A Set with only a prefix target goes to
-  translib and is denied. `union_replace` is rejected.
+- A client with rules, or without a verified certificate, may use only the
+  origin `sonic-db` layout. Every other request is denied: OpenConfig and other
+  translib requests, any request with a database as prefix target (such as
+  `target: CONFIG_DB`, which includes the COUNTERS_DB virtual paths), and the
+  targets `OTHERS`, `SHOW`, `OPERATIONAL` and `EVENTS`.
+- `union_replace` is rejected.
 - An invalid rule row, or an unreadable CONFIG_DB, fails the request with
   `Unavailable`.
 
 ## Routing
 
 The check runs on the full path (prefix plus path) after the server picks the
-backend:
-
-| RPC | Backend and form | Rule element source |
-|---|---|---|
-| Get | prefix target is a database: legacy `DbClient` | target, then path element names |
-| Get, Set, Subscribe | origin `sonic-db`: `MixedDbClient` | path elements `[DB, localhost, table, key, field]` |
-| Subscribe | empty origin and a database target: legacy `DbClient` | as Get |
-| anything else | translib or a non-DB client | denied |
+backend. The request must have origin `sonic-db` and no database as prefix
+target, which routes Get, Set and Subscribe to `MixedDbClient`. Its path
+elements are `[DB, localhost, table, key, field]`, for example
+`/CONFIG_DB/localhost/PORT/Ethernet0/admin_status`, with the prefix and path
+elements joined. The legacy layout with the database as prefix target goes to
+`DbClient` and is denied; a client without rules can still use it.
 
 For clients with rules the following are denied, because the backends read
 them differently from their text: any path element key attribute (such as
 `[key=...]`), `/` or `~` in a name (a Set turns them into JSON-patch path
 syntax), a name ending in `@` (read as a leaf-list), an instance other than
-`localhost`, and a target with a namespace. The fast `bypass` path of Set is
+`localhost`. The fast `bypass` path of Set is
 not used.
 
 ## Adding a path kind

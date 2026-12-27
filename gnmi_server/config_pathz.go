@@ -36,22 +36,14 @@ func newConfigPathz() (*configpathz.Authorizer, error) {
 	}
 	matchers := map[string]configpathz.Matcher{configpathz.OriginSonicDB: configpathz.SonicDB{
 		Separator: func(db string) (string, error) { return sdcfg.GetDbSeparator(db, ns) },
-		IsVirtual: sdc.IsVirtualPath,
 	}}
 	return configpathz.NewAuthorizer(configpathz.NewRedisSource(redis.NewClient(opts), separator), matchers), nil
 }
 
-type rpcKind int
-
-const (
-	rpcGet rpcKind = iota
-	rpcSet
-	rpcSubscribe
-)
-
-// pathzRequest picks the route each RPC would take for these paths. Requests
-// that would not reach a plain SONiC DB client get no origin and are denied.
-func pathzRequest(kind rpcKind, prefix *gnmipb.Path, paths []*gnmipb.Path, mode pathz.Mode) configpathz.Request {
+// pathzRequest accepts only the origin "sonic-db" layout. Requests naming a
+// database as target, or not reaching MixedDbClient, get no origin and are
+// denied.
+func pathzRequest(prefix *gnmipb.Path, paths []*gnmipb.Path, mode pathz.Mode) configpathz.Request {
 	req := configpathz.Request{Prefix: prefix, Paths: paths, Mode: mode}
 	origin := prefix.GetOrigin()
 	if origin == "" {
@@ -60,24 +52,21 @@ func pathzRequest(kind rpcKind, prefix *gnmipb.Path, paths []*gnmipb.Path, mode 
 			return req
 		}
 	}
-	switch _, isDB, _, _ := sdc.IsTargetDb(prefix.GetTarget()); {
-	case kind == rpcGet && isDB, kind == rpcSubscribe && isDB && origin == "":
-		req.Origin, req.Route = configpathz.OriginSonicDB, configpathz.RouteTarget
-	case IsNativeOrigin(origin):
-		req.Origin, req.Route = configpathz.OriginSonicDB, configpathz.RouteOrigin
+	if _, isDB, _, _ := sdc.IsTargetDb(prefix.GetTarget()); !isDB && IsNativeOrigin(origin) {
+		req.Origin = configpathz.OriginSonicDB
 	}
 	return req
 }
 
 // checkPathAccess reports whether rules govern the client and, if so, whether
 // the request is allowed.
-func (s *Server) checkPathAccess(ctx context.Context, kind rpcKind, prefix *gnmipb.Path, paths []*gnmipb.Path, mode pathz.Mode) (bool, error) {
+func (s *Server) checkPathAccess(ctx context.Context, prefix *gnmipb.Path, paths []*gnmipb.Path, mode pathz.Mode) (bool, error) {
 	if s.configPathz == nil {
 		return false, nil
 	}
-	return s.configPathz.Check(ctx, pathzRequest(kind, prefix, paths, mode))
+	return s.configPathz.Check(ctx, pathzRequest(prefix, paths, mode))
 }
 
 func (s *Server) bindSubscribePathCheck(ctx context.Context, prefix *gnmipb.Path, paths []*gnmipb.Path, mode pathz.Mode) func() error {
-	return s.configPathz.Bind(ctx, pathzRequest(rpcSubscribe, prefix, paths, mode))
+	return s.configPathz.Bind(ctx, pathzRequest(prefix, paths, mode))
 }

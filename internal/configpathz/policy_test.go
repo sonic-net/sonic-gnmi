@@ -19,7 +19,6 @@ func testMatchers() map[string]Matcher {
 			}
 			return "", errUnknown
 		},
-		IsVirtual: func(names []string) bool { return names[0] == "COUNTERS_DB" },
 	}}
 }
 
@@ -61,8 +60,14 @@ func keyed(name, key string) *gnmipb.PathElem {
 	return &gnmipb.PathElem{Name: name, Key: map[string]string{"key": key}}
 }
 
-func req(route, target string, mode pathz.Mode, paths ...*gnmipb.Path) Request {
-	return Request{Origin: OriginSonicDB, Route: route, Prefix: &gnmipb.Path{Target: target}, Paths: paths, Mode: mode}
+// req addresses each path below the default instance of db.
+func req(db string, mode pathz.Mode, paths ...*gnmipb.Path) Request {
+	r := Request{Origin: OriginSonicDB, Mode: mode}
+	for _, path := range paths {
+		full := &gnmipb.Path{Elem: append([]*gnmipb.PathElem{{Name: db}, {Name: "localhost"}}, path.GetElem()...)}
+		r.Paths = append(r.Paths, full)
+	}
+	return r
 }
 
 func TestPermits(t *testing.T) {
@@ -82,56 +87,53 @@ func TestPermits(t *testing.T) {
 		req  Request
 		want bool
 	}{
-		"exact":                   {req(RouteTarget, "CONFIG_DB", R, elems("PORT", "Ethernet8")), true},
-		"ancestor of deny exact":  {req(RouteTarget, "CONFIG_DB", R, elems("PORT", "Ethernet0")), false},
-		"prefix covers field":     {req(RouteTarget, "CONFIG_DB", R, elems("PORT", "Ethernet0", "admin_status")), true},
-		"other key":               {req(RouteTarget, "CONFIG_DB", R, elems("PORT", "Ethernet4")), false},
-		"deny wins":               {req(RouteTarget, "CONFIG_DB", R, elems("PORT", "Ethernet0", "mtu")), false},
-		"ancestor of deny":        {req(RouteTarget, "CONFIG_DB", R, elems("PORT")), false},
-		"glob request":            {req(RouteTarget, "CONFIG_DB", R, elems("PORT", "*")), false},
-		"glob metachar":           {req(RouteTarget, "CONFIG_DB", R, elems("PORT", "Ethernet[0]")), false},
-		"mode is separate":        {req(RouteTarget, "CONFIG_DB", W, elems("PORT", "Ethernet0")), false},
-		"wildcard token":          {req(RouteTarget, "CONFIG_DB", W, elems("VLAN_MEMBER", "Vlan1000", "Ethernet0")), true},
-		"wildcard other vlan":     {req(RouteTarget, "CONFIG_DB", W, elems("VLAN_MEMBER", "Vlan2000", "Ethernet0")), false},
-		"joined key equals split": {req(RouteTarget, "CONFIG_DB", W, elems("VLAN_MEMBER", "Vlan1000|Ethernet0")), true},
-		"other database":          {req(RouteTarget, "APPL_DB", R, elems("PORT", "Ethernet0")), false},
-		"unknown database":        {req(RouteTarget, "STATE_DB", R, elems("PORT", "Ethernet0")), false},
-		"slash in name":           {req(RouteTarget, "APPL_DB", R, elems("ROUTE_TABLE", "10.0.0.0/24")), false},
-		"slash in field":          {req(RouteTarget, "CONFIG_DB", W, elems("INTERFACE", "Ethernet4", "mtu/x")), false},
-		"tilde spelling of slash": {req(RouteTarget, "CONFIG_DB", W, elems("INTERFACE", "Ethernet0|10.0.0.1~131")), false},
-		"tilde split key":         {req(RouteTarget, "CONFIG_DB", W, elems("INTERFACE", "Ethernet0", "10.0.0.1~131")), false},
-		"literal tilde":           {req(RouteTarget, "CONFIG_DB", W, elems("INTERFACE", "~0")), false},
-		"leaf-list spelling":      {req(RouteTarget, "CONFIG_DB", R, elems("LST", "k", "lst@")), false},
-		"leaf-list other field":   {req(RouteTarget, "CONFIG_DB", R, elems("LST", "k", "other@")), false},
-		"namespace target":        {req(RouteTarget, "CONFIG_DB/asic0", R, elems("PORT", "Ethernet8")), false},
-		"namespace only target":   {req(RouteTarget, "/asic0", R, elems("PORT", "Ethernet8")), false},
-		"trailing slash target":   {req(RouteTarget, "CONFIG_DB/", R, elems("PORT", "Ethernet8")), false},
-		"key attribute":           {req(RouteTarget, "CONFIG_DB", R, &gnmipb.Path{Elem: []*gnmipb.PathElem{keyed("PORT", "Ethernet8")}}), false},
-		"origin route": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{
+		"exact":                   {req("CONFIG_DB", R, elems("PORT", "Ethernet8")), true},
+		"ancestor of deny exact":  {req("CONFIG_DB", R, elems("PORT", "Ethernet0")), false},
+		"prefix covers field":     {req("CONFIG_DB", R, elems("PORT", "Ethernet0", "admin_status")), true},
+		"other key":               {req("CONFIG_DB", R, elems("PORT", "Ethernet4")), false},
+		"deny wins":               {req("CONFIG_DB", R, elems("PORT", "Ethernet0", "mtu")), false},
+		"ancestor of deny":        {req("CONFIG_DB", R, elems("PORT")), false},
+		"glob request":            {req("CONFIG_DB", R, elems("PORT", "*")), false},
+		"glob metachar":           {req("CONFIG_DB", R, elems("PORT", "Ethernet[0]")), false},
+		"mode is separate":        {req("CONFIG_DB", W, elems("PORT", "Ethernet0")), false},
+		"wildcard token":          {req("CONFIG_DB", W, elems("VLAN_MEMBER", "Vlan1000", "Ethernet0")), true},
+		"wildcard other vlan":     {req("CONFIG_DB", W, elems("VLAN_MEMBER", "Vlan2000", "Ethernet0")), false},
+		"joined key equals split": {req("CONFIG_DB", W, elems("VLAN_MEMBER", "Vlan1000|Ethernet0")), true},
+		"other database":          {req("APPL_DB", R, elems("PORT", "Ethernet0")), false},
+		"unknown database":        {req("STATE_DB", R, elems("PORT", "Ethernet0")), false},
+		"slash in name":           {req("APPL_DB", R, elems("ROUTE_TABLE", "10.0.0.0/24")), false},
+		"slash in field":          {req("CONFIG_DB", W, elems("INTERFACE", "Ethernet4", "mtu/x")), false},
+		"tilde spelling of slash": {req("CONFIG_DB", W, elems("INTERFACE", "Ethernet0|10.0.0.1~131")), false},
+		"tilde split key":         {req("CONFIG_DB", W, elems("INTERFACE", "Ethernet0", "10.0.0.1~131")), false},
+		"literal tilde":           {req("CONFIG_DB", W, elems("INTERFACE", "~0")), false},
+		"leaf-list spelling":      {req("CONFIG_DB", R, elems("LST", "k", "lst@")), false},
+		"leaf-list other field":   {req("CONFIG_DB", R, elems("LST", "k", "other@")), false},
+		"key attribute":           {req("CONFIG_DB", R, &gnmipb.Path{Elem: []*gnmipb.PathElem{keyed("PORT", "Ethernet8")}}), false},
+		"route": {Request{Origin: OriginSonicDB, Mode: R, Paths: []*gnmipb.Path{{
 			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "PORT"}, {Name: "Ethernet8"}}}}}, true},
-		"origin route denied key": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{
+		"route denied key": {Request{Origin: OriginSonicDB, Mode: R, Paths: []*gnmipb.Path{{
 			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "PORT"}, {Name: "Ethernet4"}}}}}, false},
-		"origin route key attribute": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{
+		"route key attribute": {Request{Origin: OriginSonicDB, Mode: R, Paths: []*gnmipb.Path{{
 			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, keyed("PORT", "Ethernet8")}}}}, false},
-		"origin route extra attribute": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{
+		"route extra attribute": {Request{Origin: OriginSonicDB, Mode: R, Paths: []*gnmipb.Path{{
 			Elem: []*gnmipb.PathElem{{Name: "CONFIG_DB"}, {Name: "localhost"}, {Name: "PORT", Key: map[string]string{"x": "y"}}, {Name: "Ethernet8"}}}}}, false},
-		"origin route other instance": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{
+		"route other instance": {Request{Origin: OriginSonicDB, Mode: R, Paths: []*gnmipb.Path{
 			elems("CONFIG_DB", "asic0", "PORT", "Ethernet8")}}, false},
-		"origin route split between prefix and path": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R,
+		"route split between prefix and path": {Request{Origin: OriginSonicDB, Mode: R,
 			Prefix: elems("CONFIG_DB", "localhost"), Paths: []*gnmipb.Path{elems("PORT", "Ethernet8")}}, true},
-		"origin route without elems": {Request{Origin: OriginSonicDB, Route: RouteOrigin, Mode: R, Paths: []*gnmipb.Path{{}}}, false},
-		"deprecated element": {Request{Origin: OriginSonicDB, Route: RouteTarget, Mode: R, Prefix: &gnmipb.Path{Target: "CONFIG_DB"},
-			Paths: []*gnmipb.Path{{Element: []string{"PORT"}}}}, false},
-		"no paths":     {req(RouteTarget, "CONFIG_DB", R), false},
+		"route without elems": {Request{Origin: OriginSonicDB, Mode: R, Paths: []*gnmipb.Path{{}}}, false},
+		"deprecated element": {Request{Origin: OriginSonicDB, Mode: R,
+			Paths: []*gnmipb.Path{{Element: []string{"CONFIG_DB", "localhost", "PORT"}}}}, false},
+		"no paths":     {req("CONFIG_DB", R), false},
 		"other origin": {Request{Origin: "openconfig", Mode: R, Paths: []*gnmipb.Path{elems("interfaces")}}, false},
 		"no origin":    {Request{Mode: R, Prefix: &gnmipb.Path{Target: "OTHERS"}, Paths: []*gnmipb.Path{elems("x")}}, false},
-		"one bad path": {req(RouteTarget, "CONFIG_DB", R, elems("PORT", "Ethernet0"), elems("PORT", "Ethernet4")), false},
+		"one bad path": {req("CONFIG_DB", R, elems("PORT", "Ethernet0"), elems("PORT", "Ethernet4")), false},
 	} {
 		if got := p.Permits("alice", tc.req); got != tc.want {
 			t.Errorf("%s: Permits = %v, want %v", name, got, tc.want)
 		}
 	}
-	if p.Permits("bob", req(RouteTarget, "CONFIG_DB", R, elems("PORT", "Ethernet0"))) {
+	if p.Permits("bob", req("CONFIG_DB", R, elems("PORT", "Ethernet0"))) {
 		t.Error("client without rules permitted by Permits")
 	}
 }
@@ -143,19 +145,15 @@ func TestKeyWithSlashNeverMatches(t *testing.T) {
 		{"INTERFACE", "Ethernet0", "10.0.0.1/31"},
 		{"INTERFACE", "Ethernet0|10.0.0.1~131"},
 	} {
-		if p.Permits("alice", req(RouteTarget, "CONFIG_DB", pathz.Mode_MODE_READ, elems(names...))) {
+		if p.Permits("alice", req("CONFIG_DB", pathz.Mode_MODE_READ, elems(names...))) {
 			t.Errorf("%v permitted", names)
 		}
 	}
 }
 
-func TestVirtualAndWholeDB(t *testing.T) {
-	p := compile(t, [4]string{"/", "READ", "PERMIT", "COUNTERS_DB"})
-	if p.Permits("alice", req(RouteTarget, "COUNTERS_DB", pathz.Mode_MODE_READ, elems("COUNTERS", "Ethernet0"))) {
-		t.Error("virtual path permitted")
-	}
-	p = compile(t, [4]string{"/", "READ", "PERMIT", "CONFIG_DB"})
-	if !p.Permits("alice", req(RouteTarget, "CONFIG_DB", pathz.Mode_MODE_READ, elems("PORT"))) {
+func TestWholeDB(t *testing.T) {
+	p := compile(t, [4]string{"/", "READ", "PERMIT", "CONFIG_DB"})
+	if !p.Permits("alice", req("CONFIG_DB", pathz.Mode_MODE_READ, elems("PORT"))) {
 		t.Error("whole-database rule does not cover table")
 	}
 }

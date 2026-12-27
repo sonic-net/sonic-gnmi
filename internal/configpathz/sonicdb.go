@@ -10,27 +10,16 @@ import (
 	gnmipb "github.com/openconfig/gnmi/proto/gnmi"
 )
 
-const (
-	OriginSonicDB = "sonic-db"
+const OriginSonicDB = "sonic-db"
 
-	// RouteTarget is the legacy form: the database is the prefix target and
-	// the path elements are table, key and field.
-	RouteTarget = "target"
-	// RouteOrigin is the origin "sonic-db" form: the path elements are
-	// database, namespace or container, table, key and field.
-	RouteOrigin = "origin"
-)
-
-// SonicDB matches SONiC database paths as the element list
-// [database, table, key parts..., field]. Only the default namespace is
+// SonicDB matches paths of origin "sonic-db", whose elements are database,
+// instance, table, key and field, as the element list
+// [database, table, key parts..., field]. Only the default instance is
 // matched.
 type SonicDB struct {
 	// Separator returns the key separator of a database or an error if the
 	// database is unknown.
 	Separator func(db string) (string, error)
-	// IsVirtual reports paths the server serves from a virtual mapping
-	// instead of from the database; they cannot be matched by their text.
-	IsVirtual func(names []string) bool
 }
 
 // Rule paths use the YANG form /TABLE[key=KEY]/FIELD. A requested key is
@@ -86,7 +75,7 @@ func checkRequestElems(elems []*gnmipb.PathElem) error {
 	return nil
 }
 
-func (m SonicDB) Elements(route string, prefix, path *gnmipb.Path) ([]string, error) {
+func (m SonicDB) Elements(prefix, path *gnmipb.Path) ([]string, error) {
 	if len(prefix.GetElement())+len(path.GetElement()) != 0 {
 		return nil, errors.New("deprecated path elements")
 	}
@@ -94,37 +83,18 @@ func (m SonicDB) Elements(route string, prefix, path *gnmipb.Path) ([]string, er
 	if err := checkRequestElems(elems); err != nil {
 		return nil, err
 	}
-	var db string
-	switch route {
-	case RouteTarget:
-		parts := strings.Split(prefix.GetTarget(), "/")
-		if len(parts) != 1 {
-			return nil, errors.New("namespace in target is not supported")
-		}
-		db = parts[0]
-		names := []string{db}
-		for _, elem := range elems {
-			names = append(names, elem.GetName())
-		}
-		if m.IsVirtual != nil && m.IsVirtual(names) {
-			return nil, errors.New("virtual path")
-		}
-	case RouteOrigin:
-		if len(path.GetElem()) == 0 || len(elems) < 2 {
-			return nil, errors.New("path lacks database and namespace")
-		}
-		if elems[1].GetName() != "localhost" {
-			return nil, errors.New("instance is not supported")
-		}
-		db, elems = elems[0].GetName(), elems[2:]
-	default:
-		return nil, fmt.Errorf("unknown route %q", route)
+	if len(path.GetElem()) == 0 || len(elems) < 2 {
+		return nil, errors.New("path lacks database and instance")
 	}
+	if elems[1].GetName() != "localhost" {
+		return nil, errors.New("instance is not supported")
+	}
+	db := elems[0].GetName()
 	sep, err := m.separator(db)
 	if err != nil {
 		return nil, err
 	}
-	return sonicDBElements(db, sep, elems, false)
+	return sonicDBElements(db, sep, elems[2:], false)
 }
 
 func (m SonicDB) separator(db string) (string, error) {

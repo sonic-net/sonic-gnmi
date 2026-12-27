@@ -38,7 +38,7 @@ func newSource() *fakeSource {
 func TestAuthorizerCheck(t *testing.T) {
 	src := newSource()
 	a := NewAuthorizer(src, testMatchers())
-	allowed := req(RouteTarget, "CONFIG_DB", pathz.Mode_MODE_READ, elems("PORT", "Ethernet0"))
+	allowed := req("CONFIG_DB", pathz.Mode_MODE_READ, elems("PORT", "Ethernet0"))
 	for name, tc := range map[string]struct {
 		ctx        context.Context
 		req        Request
@@ -46,7 +46,7 @@ func TestAuthorizerCheck(t *testing.T) {
 		want       codes.Code
 	}{
 		"permitted":                {tlsPeer("alice", true), allowed, true, codes.OK},
-		"other path":               {tlsPeer("alice", true), req(RouteTarget, "CONFIG_DB", pathz.Mode_MODE_READ, elems("PORT", "Ethernet4")), true, codes.PermissionDenied},
+		"other path":               {tlsPeer("alice", true), req("CONFIG_DB", pathz.Mode_MODE_READ, elems("PORT", "Ethernet4")), true, codes.PermissionDenied},
 		"no route":                 {tlsPeer("alice", true), Request{Paths: allowed.Paths, Mode: allowed.Mode}, true, codes.PermissionDenied},
 		"client without rules":     {tlsPeer("bob", true), Request{}, false, codes.OK},
 		"unverified certificate":   {tlsPeer("bob", false), allowed, true, codes.PermissionDenied},
@@ -74,7 +74,7 @@ func TestAuthorizerCheck(t *testing.T) {
 func TestAuthorizerBindSnapshotsRequest(t *testing.T) {
 	src := newSource()
 	paths := []*gnmipb.Path{elems("PORT", "Ethernet0")}
-	check := NewAuthorizer(src, testMatchers()).Bind(tlsPeer("alice", true), req(RouteTarget, "CONFIG_DB", pathz.Mode_MODE_READ, paths...))
+	check := NewAuthorizer(src, testMatchers()).Bind(tlsPeer("alice", true), req("CONFIG_DB", pathz.Mode_MODE_READ, paths...))
 	if err := check(); err != nil {
 		t.Fatalf("permitted request: %v", err)
 	}
