@@ -8,7 +8,6 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/sonic-net/sonic-gnmi/internal/configpathz"
 	"github.com/sonic-net/sonic-gnmi/internal/localredis"
-	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
 )
 
@@ -40,8 +39,8 @@ func newConfigPathz() (*configpathz.Authorizer, error) {
 	return configpathz.NewAuthorizer(configpathz.NewRedisSource(redis.NewClient(opts), separator), matchers), nil
 }
 
-// pathzRequest accepts only the origin "sonic-db" layout. Requests naming a
-// database as target, or not reaching MixedDbClient, get no origin and are
+// pathzRequest accepts only the origin "sonic-db" layout without a prefix
+// target, which MixedDbClient ignores. Any other request gets no origin and is
 // denied.
 func pathzRequest(prefix *gnmipb.Path, paths []*gnmipb.Path, mode pathz.Mode) configpathz.Request {
 	req := configpathz.Request{Prefix: prefix, Paths: paths, Mode: mode}
@@ -52,7 +51,7 @@ func pathzRequest(prefix *gnmipb.Path, paths []*gnmipb.Path, mode pathz.Mode) co
 			return req
 		}
 	}
-	if _, isDB, _, _ := sdc.IsTargetDb(prefix.GetTarget()); !isDB && IsNativeOrigin(origin) {
+	if prefix.GetTarget() == "" && IsNativeOrigin(origin) {
 		req.Origin = configpathz.OriginSonicDB
 	}
 	return req

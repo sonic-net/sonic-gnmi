@@ -2,7 +2,8 @@
 
 `-config_db_pathz` (off by default) restricts clients by the CN of their verified
 client certificate. It needs a TLS-only TCP listener with mandatory client
-certificates and cannot be combined with the file-based `-pathz_policy`.
+certificates (run telemetry with `-unix_socket=`; the default socket is a
+second, non-TLS listener) and cannot be combined with the file-based `-pathz_policy`.
 Rules are read from CONFIG_DB on every request, so changes apply without a
 restart and an open Subscribe is rechecked on the reauthorization interval
 (one minute).
@@ -45,8 +46,9 @@ DENY rule covers both. Only the default namespace is supported.
 - A client with rules, or without a verified certificate, may use only the
   origin `sonic-db` layout. Every other request is denied: OpenConfig and other
   translib requests, any request with a database as prefix target (such as
-  `target: CONFIG_DB`, which includes the COUNTERS_DB virtual paths), and the
-  targets `OTHERS`, `SHOW`, `OPERATIONAL` and `EVENTS`.
+  `target: CONFIG_DB`, which includes the COUNTERS_DB virtual paths), and any
+  prefix target at all, even with origin `sonic-db` (for example `SHOW`,
+  `OPERATIONAL`, `EVENTS`, `OTHERS` or a namespace).
 - `union_replace` is rejected.
 - An invalid rule row, or an unreadable CONFIG_DB, fails the request with
   `Unavailable`.
@@ -54,12 +56,12 @@ DENY rule covers both. Only the default namespace is supported.
 ## Routing
 
 The check runs on the full path (prefix plus path) after the server picks the
-backend. The request must have origin `sonic-db` and no database as prefix
-target, which routes Get, Set and Subscribe to `MixedDbClient`. Its path
-elements are `[DB, localhost, table, key, field]`, for example
-`/CONFIG_DB/localhost/PORT/Ethernet0/admin_status`, with the prefix and path
-elements joined. The legacy layout with the database as prefix target goes to
-`DbClient` and is denied; a client without rules can still use it.
+backend. The request must have origin `sonic-db` and an empty prefix target,
+which routes Get, Set and Subscribe to `MixedDbClient`. Its path elements are
+`[DB, localhost, table, key, field]`, for example
+`/CONFIG_DB/localhost/PORT/Ethernet0/admin_status`. The legacy layout with the
+database as prefix target goes to `DbClient` and is denied; a client without
+rules can still use it.
 
 For clients with rules the following are denied, because the backends read
 them differently from their text: any path element key attribute (such as

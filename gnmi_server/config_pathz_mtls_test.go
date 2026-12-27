@@ -101,6 +101,9 @@ type pathzMTLSEnv struct {
 
 func newPathzMTLSEnv(t *testing.T, reauthInterval time.Duration) *pathzMTLSEnv {
 	t.Helper()
+	saved := subscribeReauthInterval
+	subscribeReauthInterval = reauthInterval
+	t.Cleanup(func() { subscribeReauthInterval = saved })
 	ctx := context.Background()
 	ns, err := sdcfg.GetDbDefaultNamespace()
 	if err != nil {
@@ -139,15 +142,14 @@ func newPathzMTLSEnv(t *testing.T, reauthInterval time.Duration) *pathzMTLSEnv {
 		MinVersion:   tls.VersionTLS12,
 	}))}
 	srv, err := NewServer(&Config{
-		Port:                    0,
-		BindAddress:             "127.0.0.1",
-		EnableTranslibWrite:     true,
-		EnableNativeWrite:       true,
-		UserAuth:                AuthTypes{"cert": true},
-		ConfigTableName:         "GNMI_CLIENT_CERT",
-		ConfigDBPathz:           true,
-		SubscribeReauthInterval: reauthInterval,
-		ImgDir:                  "/tmp",
+		Port:                0,
+		BindAddress:         "127.0.0.1",
+		EnableTranslibWrite: true,
+		EnableNativeWrite:   true,
+		UserAuth:            AuthTypes{"cert": true},
+		ConfigTableName:     "GNMI_CLIENT_CERT",
+		ConfigDBPathz:       true,
+		ImgDir:              "/tmp",
 	}, tlsOpts, nil)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -375,8 +377,13 @@ func TestConfigPathzMTLSTargetLayoutDenied(t *testing.T) {
 	pathzExpect(t, "Get", f.get(restricted, "PATHZ_TEST", "allowed", "f"), true)
 	pathzExpect(t, "Set", f.del(restricted, "PATHZ_TEST", "allowed", "f"), true)
 	pathzExpect(t, "Subscribe", f.subscribeOnce(restricted, "PATHZ_TEST", "allowed", "f"), true)
-	nativeWithTarget := &pb.Path{Origin: "sonic-db", Target: "CONFIG_DB"}
-	pathzExpect(t, "Get with origin and target", pathzGet(restricted, nativeWithTarget, pathzOrigin.path("PATHZ_TEST", "allowed", "f")), true)
+	for _, target := range []string{"CONFIG_DB", "SHOW", "OPERATIONAL", "EVENTS", "NOPE", "CONFIG_DB/asic0"} {
+		f := pathzOrigin
+		f.prefix = &pb.Path{Origin: "sonic-db", Target: target}
+		pathzExpect(t, "origin and target "+target+" Get", f.get(restricted, "PATHZ_TEST", "allowed", "f"), true)
+		pathzExpect(t, "origin and target "+target+" Set", f.del(restricted, "PATHZ_TEST", "allowed", "f"), true)
+		pathzExpect(t, "origin and target "+target+" Subscribe", f.subscribeOnce(restricted, "PATHZ_TEST", "allowed", "f"), true)
+	}
 	pathzExpect(t, "client without rules", f.get(bystander, "PATHZ_TEST", "allowed", "f"), false)
 }
 
@@ -402,6 +409,12 @@ func TestConfigPathzMTLSOtherTargetsDenied(t *testing.T) {
 		"SHOW":                     {&pb.Path{Target: "SHOW"}, pathzDBPath("version")},
 		"OPERATIONAL":              {&pb.Path{Target: "OPERATIONAL"}, pathzDBPath("x")},
 		"unknown target":           {&pb.Path{Target: "NOPE"}, pathzDBPath("x")},
+		"OTHERS with origin":       {&pb.Path{Origin: "sonic-db", Target: "OTHERS"}, pathzOrigin.path("PATHZ_TEST", "allowed")},
+		"SHOW with origin":         {&pb.Path{Origin: "sonic-db", Target: "SHOW"}, pathzOrigin.path("PATHZ_TEST", "allowed")},
+		"OPERATIONAL with origin":  {&pb.Path{Origin: "sonic-db", Target: "OPERATIONAL"}, pathzOrigin.path("PATHZ_TEST", "allowed")},
+		"EVENTS with origin":       {&pb.Path{Origin: "sonic-db", Target: "EVENTS"}, pathzOrigin.path("PATHZ_TEST", "allowed")},
+		"unknown with origin":      {&pb.Path{Origin: "sonic-db", Target: "NOPE"}, pathzOrigin.path("PATHZ_TEST", "allowed")},
+		"namespace with origin":    {&pb.Path{Origin: "sonic-db", Target: "CONFIG_DB/asic0"}, pathzOrigin.path("PATHZ_TEST", "allowed")},
 	} {
 		pathzExpect(t, name+" restricted", pathzGet(restricted, tc.prefix, tc.path), true)
 		if err := pathzGet(bystander, tc.prefix, tc.path); status.Code(err) == codes.PermissionDenied {

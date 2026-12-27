@@ -56,9 +56,9 @@ const logLevelError int = 3
 const logLevelDebug int = 7
 const logLevelMax int = logLevelDebug
 
-// defaultSubscribeReauthInterval bounds the lifetime of an established stream
-// after its credentials or authorization are revoked.
-const defaultSubscribeReauthInterval = time.Minute
+// subscribeReauthInterval bounds the lifetime of an established stream after
+// its credentials or authorization are revoked. Tests shorten it.
+var subscribeReauthInterval = time.Minute
 
 var connectionManager *ConnectionManager
 var connectionManagerMu sync.Mutex // Protects connectionManager initialization
@@ -278,11 +278,7 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 	log.V(1).Infof("Client %s running", c)
 	reauthStop := make(chan struct{})
 	reauthErr := make(chan error, 1)
-	reauthInterval := config.SubscribeReauthInterval
-	if reauthInterval <= 0 {
-		reauthInterval = defaultSubscribeReauthInterval
-	}
-	go monitorAuthentication(stream.Context(), reauthInterval, func() error {
+	go monitorAuthentication(stream.Context(), subscribeReauthInterval, func() error {
 		if _, err := authenticate(config, stream.Context(), authTarget, false); err != nil {
 			return err
 		}
