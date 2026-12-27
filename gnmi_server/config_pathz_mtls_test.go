@@ -246,13 +246,17 @@ func pathzSubscribeRequest(prefix *pb.Path, mode pb.SubscriptionList_Mode, path 
 }
 
 func (f pathzForm) subscribeOnce(c pb.GNMIClient, names ...string) error {
+	return pathzSubscribe(c, f.prefix, pb.SubscriptionList_ONCE, f.path(names...))
+}
+
+func pathzSubscribe(c pb.GNMIClient, prefix *pb.Path, mode pb.SubscriptionList_Mode, path *pb.Path) error {
 	ctx, cancel := context.WithTimeout(context.Background(), pathzDeadline)
 	defer cancel()
 	stream, err := c.Subscribe(ctx)
 	if err != nil {
 		return err
 	}
-	if err := stream.Send(pathzSubscribeRequest(f.prefix, pb.SubscriptionList_ONCE, f.path(names...))); err != nil {
+	if err := stream.Send(pathzSubscribeRequest(prefix, mode, path)); err != nil {
 		return err
 	}
 	for {
@@ -377,12 +381,31 @@ func TestConfigPathzMTLSTargetLayoutDenied(t *testing.T) {
 	pathzExpect(t, "Get", f.get(restricted, "PATHZ_TEST", "allowed", "f"), true)
 	pathzExpect(t, "Set", f.del(restricted, "PATHZ_TEST", "allowed", "f"), true)
 	pathzExpect(t, "Subscribe", f.subscribeOnce(restricted, "PATHZ_TEST", "allowed", "f"), true)
+	// The backends read only the prefix target, so a target on the path must
+	// not pass the rules either.
+	withTarget := func(target string) *pb.Path {
+		p := pathzOrigin.path("PATHZ_TEST", "allowed", "f")
+		p.Target = target
+		return p
+	}
+	plain := pathzOrigin.path("PATHZ_TEST", "allowed", "f")
+	cases := map[string]struct{ prefix, path *pb.Path }{}
 	for _, target := range []string{"CONFIG_DB", "SHOW", "OPERATIONAL", "EVENTS", "NOPE", "CONFIG_DB/asic0"} {
-		f := pathzOrigin
-		f.prefix = &pb.Path{Origin: "sonic-db", Target: target}
-		pathzExpect(t, "origin and target "+target+" Get", f.get(restricted, "PATHZ_TEST", "allowed", "f"), true)
-		pathzExpect(t, "origin and target "+target+" Set", f.del(restricted, "PATHZ_TEST", "allowed", "f"), true)
-		pathzExpect(t, "origin and target "+target+" Subscribe", f.subscribeOnce(restricted, "PATHZ_TEST", "allowed", "f"), true)
+		cases["prefix target "+target] = struct{ prefix, path *pb.Path }{&pb.Path{Origin: "sonic-db", Target: target}, plain}
+		cases["path target "+target] = struct{ prefix, path *pb.Path }{pathzOrigin.prefix, withTarget(target)}
+		cases["prefix and path target "+target] = struct{ prefix, path *pb.Path }{&pb.Path{Origin: "sonic-db", Target: target}, withTarget(target)}
+	}
+	for name, tc := range cases {
+		pathzExpect(t, name+" Get", pathzGet(restricted, tc.prefix, tc.path), true)
+		ctx, cancel := context.WithTimeout(context.Background(), pathzDeadline)
+		_, err := restricted.Set(ctx, &pb.SetRequest{Prefix: tc.prefix, Delete: []*pb.Path{tc.path}})
+		cancel()
+		pathzExpect(t, name+" Set", err, true)
+		for mode, modeName := range map[pb.SubscriptionList_Mode]string{
+			pb.SubscriptionList_ONCE: "ONCE", pb.SubscriptionList_STREAM: "STREAM", pb.SubscriptionList_POLL: "POLL",
+		} {
+			pathzExpect(t, name+" Subscribe "+modeName, pathzSubscribe(restricted, tc.prefix, mode, tc.path), true)
+		}
 	}
 	pathzExpect(t, "client without rules", f.get(bystander, "PATHZ_TEST", "allowed", "f"), false)
 }

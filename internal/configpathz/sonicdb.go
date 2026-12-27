@@ -79,6 +79,9 @@ func (m SonicDB) Elements(prefix, path *gnmipb.Path) ([]string, error) {
 	if len(prefix.GetElement())+len(path.GetElement()) != 0 {
 		return nil, errors.New("deprecated path elements")
 	}
+	if prefix.GetTarget() != "" || path.GetTarget() != "" {
+		return nil, errors.New("target is not supported")
+	}
 	elems := append(append([]*gnmipb.PathElem(nil), prefix.GetElem()...), path.GetElem()...)
 	if err := checkRequestElems(elems); err != nil {
 		return nil, err

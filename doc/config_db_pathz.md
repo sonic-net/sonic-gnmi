@@ -67,7 +67,7 @@ For clients with rules the following are denied, because the backends read
 them differently from their text: any path element key attribute (such as
 `[key=...]`), `/` or `~` in a name (a Set turns them into JSON-patch path
 syntax), a name ending in `@` (read as a leaf-list), an instance other than
-`localhost`. The fast `bypass` path of Set is
+`localhost`, and a target on any path. The fast `bypass` path of Set is
 not used.
 
 ## Adding a path kind
