@@ -1348,11 +1348,12 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 	}
 	restricted := false
 	if s.configPathz != nil {
-		if len(req.GetUnionReplace()) != 0 {
-			return nil, status.Error(codes.Unimplemented, "Union replace is not supported with path authorization")
-		}
 		if restricted, err = s.checkPathAccess(ctx, prefix, paths, gnsi_pathz_pb.Mode_MODE_WRITE); err != nil {
 			return nil, err
+		}
+		// Union replace paths are not checked above.
+		if restricted && len(req.GetUnionReplace()) != 0 {
+			return nil, status.Error(codes.Unimplemented, "Union replace is not supported with path authorization")
 		}
 	}
 	authTarget := "gnmi"

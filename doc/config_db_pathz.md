@@ -1,5 +1,8 @@
 # CONFIG_DB path rules for SONiC DB paths
 
+The rules apply only to the gNMI Get, Set and Subscribe RPCs. gNOI and the
+other services keep their own authorization.
+
 `-config_db_pathz` (off by default) restricts clients by the CN of their verified
 client certificate. It needs a TLS-only TCP listener with mandatory client
 certificates (run telemetry with `-unix_socket=`; the default socket is a
@@ -34,10 +37,9 @@ such as `INTERFACE|Ethernet0|10.0.0.1/31`, cannot be read or written by clients
 with rules, and a rule key with `/` never matches. Loading such a rule logs a
 warning.
 
-A request names keys as element names, so `[T, K, F]` (table, key, field) and
-the single name `K|F` (a key that contains the separator) are the same path.
-A PERMIT rule can therefore cover a field of `K` as well as the key `K|F`; a
-DENY rule covers both. Only the default namespace is supported.
+The key `A|B` and the elements `A`, `B` are the same path. A PERMIT on the
+multi-part key `A|B` therefore also allows field `B` of key `A` (and the reverse);
+a DENY covers both. Only the default namespace is supported.
 
 ## Clients
 
@@ -49,7 +51,8 @@ DENY rule covers both. Only the default namespace is supported.
   `target: CONFIG_DB`, which includes the COUNTERS_DB virtual paths), and any
   prefix target at all, even with origin `sonic-db` (for example `SHOW`,
   `OPERATIONAL`, `EVENTS`, `OTHERS` or a namespace).
-- `union_replace` is rejected.
+- A Set with `union_replace` is rejected for these clients, because its paths
+  are not checked. Other clients keep today's behaviour.
 - An invalid rule row, or an unreadable CONFIG_DB, fails the request with
   `Unavailable`.
 

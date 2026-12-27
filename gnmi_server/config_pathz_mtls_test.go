@@ -326,14 +326,21 @@ func TestConfigPathzMTLSSonicDBPaths(t *testing.T) {
 	pathzExpect(t, "Set needs WRITE rule", f.del(restricted, "PATHZ_WILD", "a", "ok"), true)
 	pathzExpect(t, "client without rules", f.get(bystander, "PATHZ_TEST", "other"), false)
 
-	ctx, cancel := context.WithTimeout(context.Background(), pathzDeadline)
-	defer cancel()
-	_, err := restricted.Set(ctx, &pb.SetRequest{Prefix: &pb.Path{Origin: "sonic-db"}, UnionReplace: []*pb.Update{{
+	// Union replace paths are not checked, so rule clients cannot use it; master
+	// accepts it, and clients without rules keep that.
+	union := []*pb.Update{{
 		Path: pathzOrigin.path("PATHZ_TEST", "allowed", "f"),
 		Val:  &pb.TypedValue{Value: &pb.TypedValue_JsonIetfVal{JsonIetfVal: []byte(`"x"`)}},
-	}}})
-	if status.Code(err) != codes.Unimplemented {
-		t.Errorf("union_replace: %v, want Unimplemented", err)
+	}}
+	for name, c := range map[string]pb.GNMIClient{"restricted": restricted, "bystander": bystander} {
+		ctx, cancel := context.WithTimeout(context.Background(), pathzDeadline)
+		_, err := c.Set(ctx, &pb.SetRequest{Prefix: pathzOrigin.prefix, UnionReplace: union,
+			Delete: []*pb.Path{pathzOrigin.path("PATHZ_TEST", "allowed", "f")}})
+		cancel()
+		rejected := status.Code(err) == codes.Unimplemented && strings.Contains(err.Error(), "path authorization")
+		if rejected != (name == "restricted") {
+			t.Errorf("union_replace %s: %v, rejected=%v", name, err, rejected)
+		}
 	}
 }
 
