@@ -182,6 +182,13 @@ func (c *TranslClient) leaveSuperSubscription() {
 	}
 }
 
+// getSuperSub returns the client's SuperSubscription under lock.
+func (c *TranslClient) getSuperSub() *superSubscription {
+	c.superSubMu.RLock()
+	defer c.superSubMu.RUnlock()
+	return c.superSub
+}
+
 // addClientToSuperSubscription adds a client to a superSubscription.
 func (c *TranslClient) addClientToSuperSubscription(subscription *gnmipb.SubscriptionList) {
 	if c == nil || subscription == nil {
@@ -195,7 +202,9 @@ func (c *TranslClient) addClientToSuperSubscription(subscription *gnmipb.Subscri
 	}
 	superSub.mu.Lock()
 	defer superSub.mu.Unlock()
+	c.superSubMu.Lock()
 	c.superSub = superSub
+	c.superSubMu.Unlock()
 	superSub.clients[c] = struct{}{}
 	if superSub.primaryClient == nil {
 		superSub.primaryClient = c

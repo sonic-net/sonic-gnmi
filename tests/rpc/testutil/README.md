@@ -2,7 +2,7 @@
 
 Small Go helpers for tests that host a service over real TLS/gRPC and use an
 isolated Redis process. Extracted from the authentication example in PR #884;
-a production certificate-authenticated Get example lives in the parent directory.
+certificate-authenticated `Get` and `Capabilities` workflows live in the parent directory.
 CI integration is separate.
 
 ## Components
@@ -51,7 +51,7 @@ cleanup callbacks, so the runner must dispose the container on abnormal exit.
 ### Start with the AAA workflow example
 
 [`../auth_test.go`](../auth_test.go) uses these helpers with the original production
-gNMI handler. See the [AAA workflow](../README.md) for its three cases and native
+gNMI handler. See the [AAA workflows](../README.md) for the test cases and native
 runtime requirements. It is separate from this CGO-free utility package.
 
 ### Run all framework tests

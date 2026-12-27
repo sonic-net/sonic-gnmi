@@ -392,6 +392,24 @@ func TestAddClientToSuperSubscription(t *testing.T) {
 	}
 }
 
+// Under -race, reading superSub while StreamRun attaches it must not race.
+func TestGetSuperSub_ConcurrentWithAdd(t *testing.T) {
+	t.Cleanup(clearSuperSubscriptions)
+	c := &TranslClient{q: queue.NewPriorityQueue(1, false)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 1000; i++ {
+			c.getSuperSub()
+		}
+	}()
+	c.addClientToSuperSubscription(SAMPLE_SUB)
+	<-done
+	if c.getSuperSub() == nil {
+		t.Fatal("superSub not set")
+	}
+}
+
 func TestFindSuperSubscription_NilRequestInMap(t *testing.T) {
 	// 1. Setup the input subscription we are looking for
 	targetSub := &pb.SubscriptionList{

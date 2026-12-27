@@ -1,29 +1,32 @@
-# Certificate authentication workflow example
+# Certificate authentication workflows
 
-[`auth_test.go`](auth_test.go) demonstrates the framework using a real gNMI Get
-authentication/authorization scenario adapted from PR #884. It directly registers
-the `*Server` returned by `NewGNMIHandler`; no Get wrapper or mocked RPC is used.
+[`auth_test.go`](auth_test.go) exercises gNMI `Capabilities` and `Get` over
+mutual TLS. Both workflows register the `*Server` returned by `NewGNMIHandler`
+directly, without wrapping or mocking either RPC. The `Get` workflow is adapted
+from PR #884.
 
 ## Workflow
 
 1. The parent test starts empty private Redis and connects production database
    lookups to it, creates a CA, constructs the handler and starts an mTLS server.
-2. Each case verifies Redis is empty, writes query data and optionally maps the
+2. Each case verifies Redis is empty and optionally maps the
    certificate common name `reader` to a role in `GNMI_CLIENT_CERT`.
-3. A native gNMI client presents that certificate and requests
-   `CONFIG_DB /DEVICE_METADATA/localhost/cloudtype` over real TLS.
+3. The client requests `Capabilities` or reads the seeded
+   `CONFIG_DB /DEVICE_METADATA/localhost/cloudtype` value with `Get`.
 4. The case checks the actual response, closes its client, and the fixture restores
    Redis. The next case reuses the server and the same identity with fresh data.
 5. Parent cleanup stops gRPC, restores the original database-client map, resets
    temporary database configuration, and stops Redis/removes temporary files.
 
-| Case | Redis role | Expected result |
+| RPC | Redis role | Expected result |
 | --- | --- | --- |
-| readonly | `gnmi_config_db_readonly` | Exactly one StringVal containing the seeded `Private` value |
-| noaccess | `gnmi_config_db_noaccess` | PermissionDenied, no response |
-| unmapped | No role entry | Unauthenticated, no response |
+| `Capabilities` | `gnmi_readonly` or `gnmi_readwrite` | Non-empty supported model list |
+| `Capabilities` | `gnmi_noaccess` | PermissionDenied, no response |
+| `Get` | `gnmi_config_db_readonly` | Exactly one StringVal containing the seeded `Private` value |
+| `Get` | `gnmi_config_db_noaccess` | PermissionDenied, no response |
+| Both | No role entry | Unauthenticated, no response |
 
-Both denial cases query an existing valid data path. Authentication, role checks
+Both `Get` denial cases query an existing valid data path. Authentication, role checks
 and data reads are production code. [`native_test.go`](native_test.go) only points
 SWSS connection metadata and the process-global data-client map at private Redis;
 it does not replace a reader or grant authentication. Groups must run sequentially.
@@ -38,17 +41,16 @@ through the repository's normal native build workflow. Then, from repository roo
 CGO_ENABLED=1 CGO_CFLAGS='-I/usr/include/swss' CGO_LDFLAGS='-lswsscommon -lhiredis' \
   CGO_CXXFLAGS='-I/usr/include/swss -w -Wall -fpermissive' \
   go test -mod=vendor -tags=e2e -count=1 -timeout=2m -v \
-  ./tests/rpc -run '^TestCertificateGetWorkflow$'
+  ./tests/rpc -run '^TestCertificate(Get|Capabilities)Workflow$'
 ```
 
 The environment must supply `YANG_MODELS_PATH`, `CVL_SCHEMA_PATH` and
 `CVL_CFG_FILE` from the normal native test setup. Dispose the container on failure
 as well as success; native package imports can initialize state before the test.
-In the isolated local run, translib logged an attempted default Redis socket
-connection before fixture startup; the three case RPCs used the private fixture
-and passed. This example does not eliminate native import-time side effects.
+Translib may attempt a default Redis socket connection before fixture startup.
+The RPCs use the private fixture.
 The [framework self-tests](testutil/README.md) remain runnable with CGO disabled.
 
 This is real RPC authentication/authorization coverage, not the complete AAA
 suite: accounting/audit records, password/JWT, CRL and packaged telemetry startup
-are not exercised. This example adds no CI configuration or automatic test entry.
+are not exercised. The workflows are opt-in.
