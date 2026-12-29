@@ -951,7 +951,7 @@ func TestShouldBypassDelete(t *testing.T) {
 }
 
 func TestAllowedTables(t *testing.T) {
-	expectedTables := []string{"VNET", "VNET_ROUTE_TUNNEL", "VLAN_SUB_INTERFACE", "ACL_RULE", "BGP_PEER_RANGE", "BGP_NEIGHBOR", "PREFIX_LIST"}
+	expectedTables := []string{"VNET", "VNET_ROUTE_TUNNEL", "VLAN_SUB_INTERFACE", "ACL_RULE", "BGP_PEER_RANGE", "BGP_NEIGHBOR", "PREFIX_LIST", "LOOPBACK_INTERFACE"}
 
 	for _, table := range expectedTables {
 		if !AllowedTables[table] {
@@ -959,7 +959,7 @@ func TestAllowedTables(t *testing.T) {
 		}
 	}
 
-	disallowedTables := []string{"PORT", "INTERFACE", "VLAN", "LOOPBACK_INTERFACE"}
+	disallowedTables := []string{"PORT", "INTERFACE", "VLAN"}
 	for _, table := range disallowedTables {
 		if AllowedTables[table] {
 			t.Errorf("Expected %s to NOT be in AllowedTables", table)
