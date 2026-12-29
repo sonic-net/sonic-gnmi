@@ -3,7 +3,7 @@ module github.com/sonic-net/sonic-gnmi
 go 1.26.0
 
 require (
-	github.com/Azure/sonic-mgmt-common v0.0.0-20261212003906-ae71b6861b67
+	github.com/Azure/sonic-mgmt-common v0.0.0-20261219011655-f4245c3185c1
 	github.com/Workiva/go-datastructures v1.1.8
 	github.com/agiledragon/gomonkey/v2 v2.14.4
 	github.com/alicebob/miniredis/v2 v2.41.0
