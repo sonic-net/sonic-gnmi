@@ -8,7 +8,6 @@ import (
 	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"io"
 	"net"
 	"sync"
@@ -168,20 +167,15 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 	}
 
 	prefix := c.subscribe.GetPrefix()
-	origin := prefix.GetOrigin()
-	target := prefix.GetTarget()
 
 	paths, err := c.populateDbPathSubscrition(c.subscribe)
 	if err != nil {
 		return grpc.Errorf(codes.NotFound, "Invalid subscription path: %v %q", err, query)
 	}
 
-	if o, err := ParseOrigin(paths); err != nil {
-		return err // origin conflict within paths
-	} else if len(origin) == 0 {
-		origin = o // Use origin from paths if not given in prefix
-	} else if len(o) != 0 && o != origin {
-		return status.Error(codes.InvalidArgument, "Origin conflict between prefix and paths")
+	route, origin, targetDbName, err := resolveRoute(prefix, paths, true)
+	if err != nil {
+		return err
 	}
 
 	if connectionKey, valid = connectionManager.Add(c.addr, query.String()); !valid {
@@ -194,36 +188,32 @@ func (c *Client) Run(stream gnmipb.GNMI_SubscribeServer, config *Config) (err er
 
 	mode := c.subscribe.GetMode()
 
-	log.V(3).Infof("mode=%v, origin=%q, target=%q", mode, origin, target)
+	log.V(3).Infof("mode=%v, origin=%q, target=%q, route=%v", mode, origin, prefix.GetTarget(), route)
 
 	authTarget := "gnmi"
-	if origin == "openconfig" {
-		dc, err = sdc.NewTranslClient(prefix, paths, ctx, extensions, sdc.TranslWildcardOption{})
-	} else if IsNativeOrigin(origin) {
-		var targetDbName string
-		dc, err = sdc.NewMixedDbClient(paths, prefix, origin, gnmipb.Encoding_JSON_IETF, "", "", &targetDbName)
-		authTarget = "gnmi_" + targetDbName
-	} else if len(origin) != 0 {
-		return grpc.Errorf(codes.Unimplemented, "Unsupported origin: %s", origin)
-	} else if target == "" {
-		// No origin and no target: per gNMI spec section 2.7.1 an unset origin
-		// defaults to "openconfig", which is also what Get does for this case.
-		dc, err = sdc.NewTranslClient(prefix, paths, ctx, extensions, sdc.TranslWildcardOption{})
-	} else if target == "OTHERS" {
-		// This and subsequent conditions keep the legacy target based path
-		// identification when origin == "" for backward compatibility.
+	switch route {
+	case routeMixedDb:
+		var mixedDbName string
+		dc, err = sdc.NewMixedDbClient(paths, prefix, origin, gnmipb.Encoding_JSON_IETF, "", "", &mixedDbName)
+		authTarget = "gnmi_" + mixedDbName
+	case routeNonDb:
 		dc, err = sdc.NewNonDbClient(paths, prefix)
 		authTarget = "gnmi_others"
-	} else if target == "SHOW" {
+	case routeShow:
 		return grpc.Errorf(codes.Unimplemented, "SHOW does not support subscribe operations")
-	} else if (target == "EVENTS") && (mode == gnmipb.SubscriptionList_STREAM) {
+	case routeEvents:
+		if mode != gnmipb.SubscriptionList_STREAM {
+			// As before, EVENTS is only served for STREAM; other modes go to translib.
+			dc, err = sdc.NewTranslClient(prefix, paths, ctx, extensions, sdc.TranslWildcardOption{})
+			break
+		}
 		dc, err = sdc.NewEventClient(paths, prefix, c.logLevel)
 		authTarget = "gnmi_events"
-	} else if targetDbName, ok, _, _ := sdc.IsTargetDb(target); ok {
+	case routeDb:
 		dc, err = sdc.NewDbClient(paths, prefix)
 		authTarget = "gnmi_" + targetDbName
-	} else {
-		/* For any other target or no target create new Transl Client. */
+	default:
+		// routeTransl. OPERATIONAL is Get only and, as before, goes to translib.
 		dc, err = sdc.NewTranslClient(prefix, paths, ctx, extensions, sdc.TranslWildcardOption{})
 	}
 
