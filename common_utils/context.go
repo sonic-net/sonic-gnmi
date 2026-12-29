@@ -53,6 +53,7 @@ const (
 	DBUS_APPLY_PATCH_YANG
 	DBUS_CREATE_CHECKPOINT
 	DBUS_DELETE_CHECKPOINT
+	// Retain the retired config save and reload slots to preserve the shared-memory counter ABI.
 	DBUS_CONFIG_SAVE
 	DBUS_CONFIG_RELOAD
 	DBUS_STOP_SERVICE

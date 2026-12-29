@@ -2,6 +2,7 @@ package gnmi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -13,6 +14,7 @@ import (
 	pb "github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	"github.com/sonic-net/sonic-gnmi/pkg/ipdenylist"
+	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -345,6 +347,34 @@ func TestGNMIHandlerRPCs(t *testing.T) {
 					t.Fatalf("Subscribe leaked %d clients", remaining)
 				}
 				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+}
+
+type savedClient struct {
+	sdc.Client
+	saved bool
+}
+
+func (c savedClient) Saved() bool { return c.saved }
+
+func TestSaveAfterSet(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		dc    sdc.Client
+		calls int
+	}{
+		{"saved by data client skips callback", savedClient{saved: true}, 0},
+		{"not saved runs callback", savedClient{saved: false}, 1},
+		{"client without Saved runs callback", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			s := &Server{SaveStartupConfig: func() error { calls++; return errors.New("busy") }}
+			s.saveAfterSet(tc.dc)
+			if calls != tc.calls {
+				t.Fatalf("callback calls = %d, want %d", calls, tc.calls)
 			}
 		})
 	}

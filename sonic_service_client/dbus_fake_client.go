@@ -13,9 +13,7 @@ type FakeClient struct {
 }
 
 func (f *FakeClient) Close() error                         { return nil }
-func (f *FakeClient) ConfigReload(fileName string) error   { return nil }
 func (f *FakeClient) ConfigReplace(fileName string) error  { return nil }
-func (f *FakeClient) ConfigSave(fileName string) error     { return nil }
 func (f *FakeClient) ApplyPatchYang(fileName string) error { return nil }
 func (f *FakeClient) ApplyPatchDb(fileName string) error   { return nil }
 func (f *FakeClient) CreateCheckPoint(cpName string) error { return nil }

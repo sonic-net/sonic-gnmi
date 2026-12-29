@@ -37,6 +37,11 @@ type RunHostCommandOptions struct {
 	// Environment specifies additional environment variables
 	// Format: ["KEY=value", "KEY2=value2"]
 	Environment []string
+
+	// NoKillOnTimeout lets the command run to completion when Timeout expires
+	// or ctx is cancelled, instead of killing it. Use it for commands that must
+	// not be interrupted mid-write. Timeout is then not enforced.
+	NoKillOnTimeout bool
 }
 
 // CommandResult represents the result of a command execution
@@ -73,8 +78,13 @@ func RunHostCommand(ctx context.Context, command string, args []string, opts *Ru
 	}
 
 	// Create context with timeout
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if opts.NoKillOnTimeout {
+		ctx = context.WithoutCancel(ctx)
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 
 	// Build nsenter command
 	nsenterArgs := buildNsenterArgs(opts, command, args)
