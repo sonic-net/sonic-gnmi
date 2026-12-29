@@ -1118,34 +1118,32 @@ func (s *Server) Get(ctx context.Context, req *gnmipb.GetRequest) (*gnmipb.GetRe
 		return nil, status.Error(codes.Unimplemented, err.Error())
 	}
 
-	target := ""
-	origin := ""
 	prefix := req.GetPrefix()
-	if prefix != nil {
-		target = prefix.GetTarget()
-		origin = prefix.Origin
-	}
-
 	paths := req.GetPath()
 	extensions := req.GetExtension()
 	encoding := req.GetEncoding()
 	log.V(3).Infof("GetRequest paths: %v", paths)
 
-	var dc sdc.Client
-	var err error
-	// Handle OPERATIONAL target directly without SONiC routing
-	if target == "OPERATIONAL" {
-		return s.handleOperationalGet(ctx, req, paths, prefix)
+	route, origin, targetDbName, err := resolveRoute(prefix, paths, false)
+	if err != nil {
+		common_utils.IncCounter(common_utils.GNMI_GET_FAIL)
+		return nil, err
 	}
+	log.V(3).Infof("GetRequest origin=%q, target=%q, route=%v", origin, prefix.GetTarget(), route)
 
+	var dc sdc.Client
 	authTarget := "gnmi"
-	if target == "OTHERS" {
+	switch route {
+	case routeOperational:
+		// OPERATIONAL is served directly, without a SONiC data client.
+		return s.handleOperationalGet(ctx, req, paths, prefix)
+	case routeNonDb:
 		dc, err = sdc.NewNonDbClient(paths, prefix)
 		authTarget = "gnmi_other"
-	} else if target == "SHOW" {
+	case routeShow:
 		dc, err = sdc.NewShowClient(paths, prefix)
 		authTarget = "gnmi_show"
-	} else if targetDbName, ok, _, _ := sdc.IsTargetDb(target); ok {
+	case routeDb:
 		dc, err = sdc.NewDbClientForGet(paths, prefix)
 		if err == nil {
 			// For Get requests, validate that all requested keys exist in Redis.
@@ -1157,20 +1155,13 @@ func (s *Server) Get(ctx context.Context, req *gnmipb.GetRequest) (*gnmipb.GetRe
 			}
 		}
 		authTarget = "gnmi_" + targetDbName
-	} else {
-		if origin == "" {
-			origin, err = ParseOrigin(paths)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if check := IsNativeOrigin(origin); check {
-			var targetDbName string
-			dc, err = sdc.NewMixedDbClient(paths, prefix, origin, encoding, s.config.ZmqPort, s.config.Vrf, &targetDbName)
-			authTarget = "gnmi_" + targetDbName
-		} else {
-			dc, err = sdc.NewTranslClient(prefix, paths, ctx, extensions)
-		}
+	case routeMixedDb:
+		var mixedDbName string
+		dc, err = sdc.NewMixedDbClient(paths, prefix, origin, encoding, s.config.ZmqPort, s.config.Vrf, &mixedDbName)
+		authTarget = "gnmi_" + mixedDbName
+	default:
+		// routeTransl. EVENTS has no Get support and, as before, goes to translib.
+		dc, err = sdc.NewTranslClient(prefix, paths, ctx, extensions)
 	}
 
 	if err != nil {
