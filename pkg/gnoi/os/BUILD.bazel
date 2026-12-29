@@ -3,7 +3,10 @@ load("//tools/bazel:source_files.bzl", "source_files")
 
 go_library(
     name = "os",
-    srcs = ["os.go"],
+    srcs = [
+        "activate.go",
+        "os.go",
+    ],
     importpath = "github.com/sonic-net/sonic-gnmi/pkg/gnoi/os",
     visibility = ["//visibility:public"],
     deps = [
@@ -18,6 +21,7 @@ go_library(
 go_test(
     name = "os_test",
     srcs = [
+        "activate_test.go",
         "os_monkey_test.go",
         "os_test.go",
     ],
