@@ -7,6 +7,7 @@ import (
 	"fmt"
 	log "github.com/golang/glog"
 	"github.com/openconfig/gnsi/authz"
+	"github.com/sonic-net/sonic-gnmi/internal/fileutil"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"io"
@@ -91,7 +92,7 @@ func (srv *GNSIAuthzServer) Rotate(stream authz.Authz_RotateServer) error {
 		if err == io.EOF {
 			log.V(0).Infof("[%v]gNSI: Received unexpected EOF", session)
 			// Connection closed without Finalize message. Revert all changes made until now.
-			if err := copyFile(srv.config.AuthzPolicyFile+backupExt, srv.config.AuthzPolicyFile); err != nil {
+			if err := fileutil.CopyFile(srv.config.AuthzPolicyFile+backupExt, srv.config.AuthzPolicyFile); err != nil {
 				log.V(0).Infof("[%v]gnsi: failed to revert authz policy file (%v): %v", session, srv.config.AuthzPolicyFile, err)
 			}
 			srv.revertAuthzFileFreshness()
@@ -100,7 +101,7 @@ func (srv *GNSIAuthzServer) Rotate(stream authz.Authz_RotateServer) error {
 		if err != nil {
 			log.V(0).Infof("[%v]gnsi: while processing a rotate request got error: `%v`. Reverting to last good state.", session, err)
 			// Connection closed without Finalize message. Revert all changes made until now.
-			if err := copyFile(srv.config.AuthzPolicyFile+backupExt, srv.config.AuthzPolicyFile); err != nil {
+			if err := fileutil.CopyFile(srv.config.AuthzPolicyFile+backupExt, srv.config.AuthzPolicyFile); err != nil {
 				log.V(0).Infof("[%v]gnsi: failed to revert authz policy file (%v): %v", session, srv.config.AuthzPolicyFile, err)
 			}
 			srv.revertAuthzFileFreshness()
@@ -117,7 +118,7 @@ func (srv *GNSIAuthzServer) Rotate(stream authz.Authz_RotateServer) error {
 		if err != nil {
 			log.V(0).Infof("[%v]gnsi: while processing a rotate request got error: `%v`. Reverting to last good state.", session, err)
 			// Connection closed without Finalize message. Revert all changes made until now.
-			if err := copyFile(srv.config.AuthzPolicyFile+backupExt, srv.config.AuthzPolicyFile); err != nil {
+			if err := fileutil.CopyFile(srv.config.AuthzPolicyFile+backupExt, srv.config.AuthzPolicyFile); err != nil {
 				log.V(0).Infof("[%v]gnsi: failed to revert authz policy file (%v): %v", session, srv.config.AuthzPolicyFile, err)
 			}
 			srv.revertAuthzFileFreshness()
@@ -126,7 +127,7 @@ func (srv *GNSIAuthzServer) Rotate(stream authz.Authz_RotateServer) error {
 		if err := stream.Send(resp); err != nil {
 			log.V(0).Infof("[%v]gnsi: while processing a rotate request got error: `%v`. Reverting to last good state.", session, err)
 			// Connection closed without Finalize message. Revert all changes made until now.
-			if err := copyFile(srv.config.AuthzPolicyFile+backupExt, srv.config.AuthzPolicyFile); err != nil {
+			if err := fileutil.CopyFile(srv.config.AuthzPolicyFile+backupExt, srv.config.AuthzPolicyFile); err != nil {
 				log.V(0).Infof("[%v]gnsi: failed to revert authz policy file (%v): %v", session, srv.config.AuthzPolicyFile, err)
 			}
 			srv.revertAuthzFileFreshness()
@@ -151,7 +152,7 @@ func (srv *GNSIAuthzServer) processRotateRequest(req *authz.RotateAuthzRequest) 
 	if !json.Valid([]byte(policyReq.GetPolicy())) {
 		return nil, status.Errorf(codes.Aborted, "Authz policy `%v` is malformed", policyReq.GetPolicy())
 	}
-	if err := fileCheck(srv.config.AuthzPolicyFile); err != nil {
+	if err := fileutil.CheckFile(srv.config.AuthzPolicyFile); err != nil {
 		return nil, status.Errorf(codes.NotFound, "Error in reading file %s: %v. Please try Install.", srv.config.AuthzPolicyFile, err)
 	}
 	if srv.gnsiAuthz.authzMetadata.AuthzVersion == policyReq.GetVersion() && !req.GetForceOverwrite() {
@@ -200,7 +201,7 @@ func (srv *GNSIAuthzServer) saveToAuthzFile(p string) error {
 
 func (srv *GNSIAuthzServer) checkpointAuthzFile() error {
 	log.V(2).Infof("Checkpoint authz file: %v", srv.config.AuthzPolicyFile)
-	return copyFile(srv.config.AuthzPolicyFile, srv.config.AuthzPolicyFile+backupExt)
+	return fileutil.CopyFile(srv.config.AuthzPolicyFile, srv.config.AuthzPolicyFile+backupExt)
 }
 
 func (srv *GNSIAuthzServer) commitAuthzFileChanges() error {
