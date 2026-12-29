@@ -1,0 +1,26 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//tools/bazel:source_files.bzl", "source_files")
+
+go_library(
+    name = "showcalc",
+    srcs = [
+        "chassis.go",
+        "fields.go",
+        "interface.go",
+    ],
+    importpath = "github.com/sonic-net/sonic-gnmi/internal/showcalc",
+    visibility = ["//:__subpackages__"],
+    deps = ["@com_github_maruel_natural//:natural"],
+)
+
+go_test(
+    name = "showcalc_test",
+    srcs = [
+        "chassis_test.go",
+        "fields_test.go",
+        "interface_test.go",
+    ],
+    embed = [":showcalc"],
+)
+
+source_files()

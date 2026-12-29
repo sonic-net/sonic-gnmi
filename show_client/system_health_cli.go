@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strings"
 
+	"github.com/sonic-net/sonic-gnmi/internal/showcalc"
 	sdc "github.com/sonic-net/sonic-gnmi/sonic_data_client"
 	sdcfg "github.com/sonic-net/sonic-gnmi/sonic_db_config"
 
@@ -15,98 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const (
-	// Operational status constants
-	operStatusOnline        = "Online"
-	operStatusOffline       = "Offline"
-	operStatusPartialOnline = "Partial Online"
-)
-
-type DpuStateRow struct {
-	Name        string `json:"name"`
-	OperStatus  string `json:"oper_status"`
-	StateDetail string `json:"state_detail"`
-	StateValue  string `json:"state_value"`
-	Time        string `json:"time"`
-	Reason      string `json:"reason"`
-}
-
-// determine operational status based on state values
-func determineOperStatus(stateInfo map[string]interface{}) string {
-	midplaneDown := false
-	upCount := 0
-
-	for key, value := range stateInfo {
-		if strValue, ok := value.(string); ok && strings.HasSuffix(key, "_state") {
-			if strings.ToLower(strValue) == "up" {
-				upCount++
-			}
-			if strings.Contains(key, "midplane") && strings.ToLower(strValue) == "down" {
-				midplaneDown = true
-			}
-		}
-	}
-
-	if midplaneDown {
-		return operStatusOffline
-	} else if upCount == 3 {
-		return operStatusOnline
-	} else {
-		return operStatusPartialOnline
-	}
-}
-
-// create DPU state rows from flat data structure
-func createDpuStateRowsFromData(moduleName string, stateInfo map[string]interface{}) []DpuStateRow {
-	var rows []DpuStateRow
-	operStatus := determineOperStatus(stateInfo)
-
-	// Create rows for each state type (midplane, control, data)
-	stateTypes := []string{"midplane", "control", "data"}
-
-	for _, stateType := range stateTypes {
-		row := DpuStateRow{
-			Name:       moduleName,
-			OperStatus: operStatus,
-		}
-
-		// Find state, time, and reason fields for this state type
-		for key, value := range stateInfo {
-			strValue, ok := value.(string)
-			if !ok {
-				continue
-			}
-
-			if !strings.Contains(key, stateType) {
-				continue
-			}
-
-			switch {
-			case strings.HasSuffix(key, "_state"):
-				row.StateDetail = key
-				row.StateValue = strValue
-				if strings.ToLower(strValue) == "up" {
-					row.Reason = ""
-				}
-
-			case strings.HasSuffix(key, "_time"):
-				row.Time = strValue
-
-			case strings.HasSuffix(key, "_reason"):
-				if strings.ToLower(row.StateValue) != "up" {
-					row.Reason = strValue
-				}
-			}
-		}
-
-		// Only add row if we have state information
-		if row.StateDetail != "" {
-			rows = append(rows, row)
-		}
-	}
-
-	return rows
-}
+type DpuStateRow = showcalc.DpuStateRow
 
 func getSystemHealthDpu(options sdc.OptionMap) ([]byte, error) {
 	log.V(2).Infof("getSystemHealthDpu: called with options: %v", getOptionsKeys(options))
@@ -135,7 +44,7 @@ func getSystemHealthDpu(options sdc.OptionMap) ([]byte, error) {
 		}
 
 		// Create rows for this module
-		rows := createDpuStateRowsFromData(moduleName, stateInfoMap)
+		rows := showcalc.CreateDpuStateRowsFromData(moduleName, stateInfoMap)
 		allRows = append(allRows, rows...)
 	}
 
