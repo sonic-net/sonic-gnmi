@@ -51,6 +51,7 @@ import (
 	gnsi_certz_pb "github.com/openconfig/gnsi/certz"
 	gnsi_credentialz_pb "github.com/openconfig/gnsi/credentialz"
 	gnoi_debug "github.com/sonic-net/sonic-gnmi/pkg/gnoi/debug"
+	gnoios "github.com/sonic-net/sonic-gnmi/pkg/gnoi/os"
 	gnoi_oras_pb "github.com/sonic-net/sonic-gnmi/proto/gnoi/oras"
 	testcert "github.com/sonic-net/sonic-gnmi/testdata/tls"
 	"google.golang.org/grpc"
@@ -169,9 +170,14 @@ func (s *Server) handleOperationalGet(ctx context.Context, req *gnmipb.GetReques
 	return &gnmipb.GetResponse{Notification: notifications}, nil
 }
 
-// OSBackend defines the interface for the OS installation backend service.
+// OSBackend installs the images that OS.Install transfers.
 type OSBackend interface {
-	InstallOS(req string) (string, error)
+	// PrepareInstall answers a TransferRequest: TransferReady, Validated
+	// if the version is already installed, or InstallError.
+	PrepareInstall(ctx context.Context, version string) (*gnoi_os_pb.InstallResponse, error)
+	// InstallImage installs the image transferred to imgPath and answers
+	// Validated or InstallError.
+	InstallImage(ctx context.Context, version, imgPath string) (*gnoi_os_pb.InstallResponse, error)
 }
 
 // OSServer is the server API for System service.
@@ -269,20 +275,6 @@ type Config struct {
 	// access from matching source IP ranges. Nil disables enforcement. Unix
 	// socket requests are unaffected.
 	WriteDenylist *ipdenylist.Policy
-}
-
-// DBusOSBackend is a concrete implementation of OSBackend
-type DBusOSBackend struct{}
-
-// InstallOS implements the OSBackend interface.
-func (d *DBusOSBackend) InstallOS(req string) (string, error) {
-	log.Infof("DBusOSBackend.InstallOS: %v", req)
-	sc, err := ssc.NewDbusClient()
-	if err != nil {
-		return "", err
-	}
-	defer sc.Close()
-	return sc.InstallOS(req)
 }
 
 var AuthLock sync.Mutex
@@ -633,10 +625,9 @@ func NewServer(config *Config, tlsOpts []grpc.ServerOption, commonOpts []grpc.Se
 
 	// Create service servers (shared between TCP and UDS)
 	fileSrv := newFileServer(config)
-	osBackend := &DBusOSBackend{}
 	osSrv := &OSServer{
 		Server:  srv,
-		backend: osBackend,
+		backend: gnoios.NewInstaller(),
 		ImgDir:  srv.config.ImgDir,
 	}
 	containerzSrv := &ContainerzServer{server: srv}
