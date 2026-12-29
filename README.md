@@ -47,11 +47,11 @@ To install dial-in mode system telemetry server, run
 
 To install dial-out mode system telemetry client, run
 
-    go get -u github.com/sonic-net/sonic-gnmi/dialout/dialout_client_cli
+    go get -u github.com/sonic-net/sonic-gnmi/cmd/dialout_client_cli
 
 There is also a test program dialout_server_cli for collecting data from dial-out mode system telemetry client. _Note_: it is for testing purpose only.
 
-    go get -u github.com/sonic-net/sonic-gnmi/dialout/dialout_server_cli
+    go get -u github.com/sonic-net/sonic-gnmi/cmd/dialout_server_cli
 
 The binaries will be installed under $GOPATH/bin/, they may be copied to any SONiC switch and run there.
 

@@ -21,17 +21,17 @@ sonic_deploy_tar(
         "usr/sbin/gnmi_get uid=0 gid=0 mode=0755 type=file": "@com_github_google_gnxi//gnmi_get",
         "usr/sbin/gnmi_set uid=0 gid=0 mode=0755 type=file": "@com_github_google_gnxi//gnmi_set",
         "usr/sbin/gnmi_cli uid=0 gid=0 mode=0755 type=file": "@com_github_openconfig_gnmi//cmd/gnmi_cli",
-        "usr/sbin/gnoi_client uid=0 gid=0 mode=0755 type=file": "//gnoi_client",
+        "usr/sbin/gnoi_client uid=0 gid=0 mode=0755 type=file": "//cmd/gnoi_client",
         "usr/sbin/gnoi_openconfig_client uid=0 gid=0 mode=0755 type=file": "//gnoi_yang:gnoi_openconfig_client",
         "usr/sbin/gnoi_sonic_client uid=0 gid=0 mode=0755 type=file": "//gnoi_yang:gnoi_sonic_client",
-        "usr/sbin/gnmi_dump uid=0 gid=0 mode=0755 type=file": "//gnmi_dump",
+        "usr/sbin/gnmi_dump uid=0 gid=0 mode=0755 type=file": "//cmd/gnmi_dump",
     },
     force_debug_build = True,
 )
 
 sonic_deploy_tar(
     name = "dialout",
-    binaries = {"usr/sbin/dialout_client_cli uid=0 gid=0 mode=0755 type=file": "//dialout/dialout_client_cli"},
+    binaries = {"usr/sbin/dialout_client_cli uid=0 gid=0 mode=0755 type=file": "//cmd/dialout_client_cli"},
     force_debug_build = True,
 )
 

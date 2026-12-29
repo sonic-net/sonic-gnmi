@@ -22,7 +22,7 @@ TARGETS = (
     "//dist:runtime",
     "//dist:runtime.debug_symbols",
     "//cmd/telemetry",
-    "//gnoi_client",
+    "//cmd/gnoi_client",
     "@sonic_swss_common//dist:libswsscommon_pkg",
 )
 CHANGED = {"//dist:runtime", "//dist:runtime.debug_symbols", "//cmd/telemetry"}
