@@ -13,6 +13,7 @@ import (
 	filepb "github.com/openconfig/gnoi/file"
 	ospb "github.com/openconfig/gnoi/os"
 	gnoifile "github.com/sonic-net/sonic-gnmi/pkg/gnoi/file"
+	spb "github.com/sonic-net/sonic-gnmi/proto/gnoi"
 	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"github.com/sonic-net/sonic-gnmi/swsscommon"
 	"google.golang.org/grpc/codes"
@@ -69,6 +70,21 @@ func (b *writeAuthorizationOSBackend) InstallOS(string) (string, error) {
 	}
 	data, err := protojson.Marshal(resp)
 	return string(data), err
+}
+
+type writeAuthorizationConfigBackend struct {
+	ssc.FakeClient
+	calls int
+}
+
+func (b *writeAuthorizationConfigBackend) ConfigSave(string) error {
+	b.calls++
+	return nil
+}
+
+func (b *writeAuthorizationConfigBackend) ConfigReload(string) error {
+	b.calls++
+	return nil
 }
 
 type writeAuthorizationFactoryResetBackend struct {
@@ -196,6 +212,42 @@ func TestGNOIWriteAuthorization(t *testing.T) {
 
 				srv := &Server{config: cfg}
 				_, err := srv.Start(ctx, &resetpb.StartRequest{})
+				return backend.calls, err
+			},
+		},
+		{
+			name:             "SonicService.ConfigSave",
+			wantSuccessCalls: 1,
+			invoke: func(ctx context.Context) (int, error) {
+				backend := &writeAuthorizationConfigBackend{}
+				patch := gomonkey.ApplyFunc(
+					ssc.NewDbusClient,
+					func() (ssc.Service, error) {
+						return backend, nil
+					},
+				)
+				defer patch.Reset()
+
+				srv := &Server{config: cfg}
+				_, err := srv.ConfigSave(ctx, &spb.ConfigSaveRequest{})
+				return backend.calls, err
+			},
+		},
+		{
+			name:             "SonicService.ConfigReload",
+			wantSuccessCalls: 1,
+			invoke: func(ctx context.Context) (int, error) {
+				backend := &writeAuthorizationConfigBackend{}
+				patch := gomonkey.ApplyFunc(
+					ssc.NewDbusClient,
+					func() (ssc.Service, error) {
+						return backend, nil
+					},
+				)
+				defer patch.Reset()
+
+				srv := &Server{config: cfg}
+				_, err := srv.ConfigReload(ctx, &spb.ConfigReloadRequest{})
 				return backend.calls, err
 			},
 		},
