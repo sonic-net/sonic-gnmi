@@ -63,6 +63,7 @@ filegroup(
         "//gnmi_dump:owner_source_files",
         "//gnmi_server:owner_source_files",
         "//gnmi_server/mocks:owner_source_files",
+        "//gnmi_server/transl_sub_test:owner_source_files",
         "//gnoi_client:owner_source_files",
         "//gnoi_client/config:owner_source_files",
         "//gnoi_client/containerz:owner_source_files",
