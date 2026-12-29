@@ -329,30 +329,29 @@ func (srv *GNSICredentialzServer) handleSshCaPublicKey(ctx context.Context, stre
 	return nil
 }
 
-// handleGlome handles the Glome request. It creates a checkpoint, processes the Glome config,
-// sends the response to the client, and expects a Finalize message.
+// handleGlome rolls back a successful push if the rotation aborts before Finalize.
 func (srv *GNSICredentialzServer) handleGlome(ctx context.Context, stream credz.Credentialz_RotateHostParametersServer, req *credz.RotateHostParametersRequest) error {
 	lastUpdated := time.Now().UnixNano()
-	resp, err := srv.processGlomeConfig(ctx, req, lastUpdated)
+	dbusClient, err := srv.processGlomeConfig(ctx, req, lastUpdated)
 	if err != nil {
-		srv.glomeCheckpointRestore(ctx)
 		return status.Errorf(codes.Aborted, "%v", err)
 	}
+	defer dbusClient.Close()
 
-	// Send the response to the client.
+	resp := &credz.RotateHostParametersResponse{Response: &credz.RotateHostParametersResponse_Glome{}}
 	if err := stream.Send(resp); err != nil {
-		srv.glomeCheckpointRestore(ctx)
+		srv.glomeCheckpointRestore(ctx, dbusClient)
 		return status.Errorf(codes.Aborted, "%v", err)
 	}
 
 	// Expect a Finalize message.
 	req, err = stream.Recv()
 	if err != nil {
-		srv.glomeCheckpointRestore(ctx)
+		srv.glomeCheckpointRestore(ctx, dbusClient)
 		return status.Errorf(codes.Aborted, "%v", err)
 	}
 	if _, ok := req.GetRequest().(*credz.RotateHostParametersRequest_Finalize); !ok {
-		srv.glomeCheckpointRestore(ctx)
+		srv.glomeCheckpointRestore(ctx, dbusClient)
 		return status.Errorf(codes.Aborted, "Expected Finalize message, but received %T", req.GetRequest())
 	}
 	log.V(2).Info("Received a Finalize request message for Glome.")
@@ -401,17 +400,18 @@ func (srv *GNSICredentialzServer) checkpointRestore(source cpType) {
 	}
 }
 
-// glomeCheckpointRestore rolls back the Glome configuration file in the host OS system,
-// and also rollbacks the STATE_DB to the checkpoint state.
-func (srv *GNSICredentialzServer) glomeCheckpointRestore(ctx context.Context) {
-	log.V(3).Infof("Glome Checkpoint Restore with context: %v", ctx)
-	dbusClient, _ := ssc.NewDbusClientProvider()
+// glomeCheckpointRestore runs under credzMu, which serializes rotations.
+func (srv *GNSICredentialzServer) glomeCheckpointRestore(ctx context.Context, dbusClient ssc.Service) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	if err := dbusClient.GLOMERestoreCheckpoint(ctx); err != nil {
 		log.V(0).Infof("Could not restore from GLOME checkpoint: %v", err)
 	}
-
-	// Restore the Glome Config in STATE_DB to the checkpoint.
-	srv.writeGlomeConfigMetadataToStateDB(ctx, srv.glomeConfigMetadata)
+	if srv.glomeConfigMetadata != nil {
+		if err := srv.writeGlomeConfigMetadataToStateDB(ctx, srv.glomeConfigMetadata); err != nil {
+			log.V(0).Infof("Could not restore GLOME config metadata in STATE_DB: %v", err)
+		}
+	}
 }
 
 func (srv *GNSICredentialzServer) checkpointDelete(source cpType) {
@@ -668,9 +668,9 @@ func (srv *GNSICredentialzServer) processSshCaPublicKey(req *credz.RotateHostPar
 	return resp, nil
 }
 
-// processGlomeConfig processes the GLOME config from the request and
-// sends it to the host service to be written to the file system.
-func (srv *GNSICredentialzServer) processGlomeConfig(ctx context.Context, req *credz.RotateHostParametersRequest, lastUpdated int64) (*credz.RotateHostParametersResponse, error) {
+// processGlomeConfig returns the D-Bus client for rollback after a successful push.
+// The caller closes it when the rotation ends.
+func (srv *GNSICredentialzServer) processGlomeConfig(ctx context.Context, req *credz.RotateHostParametersRequest, lastUpdated int64) (ssc.Service, error) {
 	glomeReq := req.GetGlome()
 	if glomeReq == nil {
 		return nil, fmt.Errorf("no glome request found")
@@ -696,8 +696,9 @@ func (srv *GNSICredentialzServer) processGlomeConfig(ctx context.Context, req *c
 	if err != nil {
 		return nil, err
 	}
-	defer dbusClient.Close()
 	if err := dbusClient.GLOMEConfigSet(ctx, string(jsonBytes)); err != nil {
+		// The backup may still belong to an earlier, finalized rotation.
+		dbusClient.Close()
 		return nil, err
 	}
 
@@ -710,10 +711,12 @@ func (srv *GNSICredentialzServer) processGlomeConfig(ctx context.Context, req *c
 
 	// Push the new GLOME config to the STATE_DB and update the server data for rollback.
 	if err := srv.updateGlomeState(ctx, newGlomeConfigMetadata); err != nil {
+		srv.glomeCheckpointRestore(ctx, dbusClient)
+		dbusClient.Close()
 		return nil, err
 	}
 
-	return &credz.RotateHostParametersResponse{Response: &credz.RotateHostParametersResponse_Glome{}}, nil
+	return dbusClient, nil
 }
 
 // validateGlomeRequest checks if Glome request is valid.
@@ -788,22 +791,15 @@ func (srv *GNSICredentialzServer) writeSshHostCredentialsMetadataToDB(fld, val s
 	return nil
 }
 
-// updateGlomeState saves the current GLOME config metadata from STATE_DB to the server for rollback,
-// and writes the new GLOME config metadata from GlomeRequest to the STATE_DB.
+// updateGlomeState captures the checkpoint before attempting the Redis write.
 func (srv *GNSICredentialzServer) updateGlomeState(ctx context.Context, newGlomeConfigMetadata *GlomeConfigMetadata) error {
-	// Read the current GLOME config from STATE_DB and save it to server data for GLOME rollback.
-	if currentGlomeConfigMetadata, err := srv.readGlomeConfigMetadataFromStateDB(ctx); err != nil {
-		log.V(1).Infof("failed to create STATE_DB checkpoint for GLOME: %v", err)
-		return fmt.Errorf("failed to create STATE_DB checkpoint for GLOME: %v", err)
-	} else {
-		srv.glomeConfigMetadata = currentGlomeConfigMetadata
+	// A failed read returns nil, clearing any previous rotation's checkpoint.
+	var err error
+	srv.glomeConfigMetadata, err = srv.readGlomeConfigMetadataFromStateDB(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to create STATE_DB checkpoint for GLOME: %w", err)
 	}
-
-	// Write the new GLOME config from the request to the STATE_DB.
-	if err := srv.writeGlomeConfigMetadataToStateDB(ctx, newGlomeConfigMetadata); err != nil {
-		return err
-	}
-	return nil
+	return srv.writeGlomeConfigMetadataToStateDB(ctx, newGlomeConfigMetadata)
 }
 
 type SshAccountVersion struct {

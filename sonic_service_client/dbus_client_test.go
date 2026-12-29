@@ -1238,6 +1238,45 @@ func TestCredentialzDbusMethods(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
+	t.Run("GLOMEConfigSetCanceledBeforeDispatch", func(t *testing.T) {
+		calls := 0
+		dbusApiCaller = func(string, string, string, int, ...interface{}) (interface{}, error) {
+			calls++
+			return nil, nil
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		assert.ErrorIs(t, client.GLOMEConfigSet(ctx, "{}"), context.Canceled)
+
+		ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
+		cancel()
+		assert.ErrorIs(t, client.GLOMEConfigSet(ctx, "{}"), context.Canceled)
+		assert.Zero(t, calls)
+	})
+
+	t.Run("GLOMEConfigSetWithSubsecondDeadline", func(t *testing.T) {
+		dbusApiCaller = func(string, string, string, int, ...interface{}) (interface{}, error) {
+			t.Fatal("unexpected D-Bus call")
+			return nil, nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		assert.ErrorIs(t, client.GLOMEConfigSet(ctx, "{}"), context.DeadlineExceeded)
+	})
+
+	t.Run("GLOMEConfigSetError", func(t *testing.T) {
+		pushErr := errors.New("push failed")
+		var calls []string
+		dbusApiCaller = func(_, _, method string, _ int, args ...interface{}) (interface{}, error) {
+			calls = append(calls, method)
+			assert.Equal(t, []interface{}{"{}"}, args)
+			return nil, pushErr
+		}
+		assert.ErrorIs(t, client.GLOMEConfigSet(context.Background(), "{}"), pushErr)
+		assert.Equal(t, []string{"org.SONiC.HostService.glome.push_config"}, calls)
+	})
+
 	t.Run("GLOMERestoreCheckpoint", func(t *testing.T) {
 		dbusApiCaller = func(bus, path, intf string, timeout int, args ...interface{}) (interface{}, error) {
 
