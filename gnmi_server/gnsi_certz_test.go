@@ -2,9 +2,16 @@ package gnmi
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +22,7 @@ import (
 
 	log "github.com/golang/glog"
 	certz "github.com/openconfig/gnsi/certz"
+	ssc "github.com/sonic-net/sonic-gnmi/sonic_service_client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -75,14 +83,7 @@ var gnsiCertzTestCases = []struct {
 
 			// 1) Generate a Certificate and send it to the switch.
 			ver := generateVersion()
-			certPem, err := os.ReadFile(GoldSCertV2)
-			if err != nil {
-				t.Fatal(err)
-			}
-			keyPem, err := os.ReadFile(GoldSKeyV2)
-			if err != nil {
-				t.Fatal(err)
-			}
+			certPem, keyPem := newTestLeaf(t)
 			err = stream.Send(&certz.RotateCertificateRequest{
 				RotateRequest: &certz.RotateCertificateRequest_Certificates{
 					Certificates: &certz.UploadRequest{
@@ -705,26 +706,212 @@ var gnsiCertzTestCases = []struct {
 		},
 	},
 	{
-		desc: "AddProfileUnimplemented",
+		desc: "AddProfileSuccessAndDupError",
 		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
-			if _, err := sc.AddProfile(ctx, &certz.AddProfileRequest{}, grpc.EmptyCallOption{}); err != nil && status.Code(err) != codes.Unimplemented {
-				t.Error("Expected Unimplemented Error")
+			_, err := sc.AddProfile(ctx, &certz.AddProfileRequest{SslProfileId: "custom-test-1"}, grpc.EmptyCallOption{})
+			if err != nil {
+				t.Fatalf("Failed to add custom profile: %v", err)
+			}
+			_, err = sc.AddProfile(ctx, &certz.AddProfileRequest{SslProfileId: "custom-test-1"}, grpc.EmptyCallOption{})
+			if status.Code(err) != codes.AlreadyExists {
+				t.Fatalf("Expected AlreadyExists code for duplicate profile registration, got: %v", err)
 			}
 		},
 	},
 	{
-		desc: "DeleteProfileUnimplemented",
+		desc: "AddProfileSaveMetadataFailure",
 		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
-			if _, err := sc.DeleteProfile(ctx, &certz.DeleteProfileRequest{}, grpc.EmptyCallOption{}); err != nil && status.Code(err) != codes.Unimplemented {
-				t.Error("Expected Unimplemented Error")
+			origMetaFile := s.config.CertzMetaFile
+			s.config.CertzMetaFile = t.TempDir()
+			defer func() { s.config.CertzMetaFile = origMetaFile }()
+
+			_, err := sc.AddProfile(ctx, &certz.AddProfileRequest{SslProfileId: "custom-test-fail"}, grpc.EmptyCallOption{})
+			if status.Code(err) != codes.Internal {
+				t.Fatalf("Expected Internal error when saving metadata fails, got: %v", err)
+			}
+
+			resp, err := sc.GetProfileList(ctx, &certz.GetProfileListRequest{}, grpc.EmptyCallOption{})
+			if err != nil {
+				t.Fatalf("Failed to get profile list: %v", err)
+			}
+			for _, id := range resp.GetSslProfileIds() {
+				if id == "custom-test-fail" {
+					t.Error("Profile was added despite save failure")
+				}
 			}
 		},
 	},
 	{
-		desc: "GetProfileListUnimplemented",
+		desc: "AddProfileInvalidID",
 		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
-			if _, err := sc.GetProfileList(ctx, &certz.GetProfileListRequest{}, grpc.EmptyCallOption{}); err != nil && status.Code(err) != codes.Unimplemented {
-				t.Error("Expected Unimplemented Error")
+			_, err := sc.AddProfile(ctx, &certz.AddProfileRequest{SslProfileId: "invalid/id"}, grpc.EmptyCallOption{})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("Expected InvalidArgument when adding invalid profile ID, got: %v", err)
+			}
+		},
+	},
+	{
+		desc: "AddProfileEmptyID",
+		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
+			_, err := sc.AddProfile(ctx, &certz.AddProfileRequest{SslProfileId: ""}, grpc.EmptyCallOption{})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("Expected InvalidArgument when adding empty profile ID, got: %v", err)
+			}
+		},
+	},
+	{
+		desc: "DeleteProfileSuccessAndErrors",
+		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
+			_, err := sc.DeleteProfile(ctx, &certz.DeleteProfileRequest{SslProfileId: "gnxi"}, grpc.EmptyCallOption{})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("Expected InvalidArgument when deleting default profile, got: %v", err)
+			}
+			_, err = sc.DeleteProfile(ctx, &certz.DeleteProfileRequest{SslProfileId: "nonexistent"}, grpc.EmptyCallOption{})
+			if status.Code(err) != codes.NotFound {
+				t.Fatalf("Expected NotFound when deleting nonexistent profile, got: %v", err)
+			}
+			_, err = sc.AddProfile(ctx, &certz.AddProfileRequest{SslProfileId: "custom-test-delete"}, grpc.EmptyCallOption{})
+			if err != nil {
+				t.Fatalf("Failed to add custom profile: %v", err)
+			}
+			_, err = sc.DeleteProfile(ctx, &certz.DeleteProfileRequest{SslProfileId: "custom-test-delete"}, grpc.EmptyCallOption{})
+			if err != nil {
+				t.Fatalf("Failed to delete custom profile: %v", err)
+			}
+		},
+	},
+	{
+		desc: "DeleteProfileEmptyID",
+		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
+			_, err := sc.DeleteProfile(ctx, &certz.DeleteProfileRequest{SslProfileId: ""}, grpc.EmptyCallOption{})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("Expected InvalidArgument when deleting empty profile ID, got: %v", err)
+			}
+		},
+	},
+	{
+		desc: "GetProfileListSuccess",
+		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
+			_, err := sc.AddProfile(ctx, &certz.AddProfileRequest{SslProfileId: "custom-test-list"}, grpc.EmptyCallOption{})
+			if err != nil {
+				t.Fatalf("Failed to add custom profile: %v", err)
+			}
+			resp, err := sc.GetProfileList(ctx, &certz.GetProfileListRequest{}, grpc.EmptyCallOption{})
+			if err != nil {
+				t.Fatalf("Failed to get profile list: %v", err)
+			}
+			var foundGnxi, foundCustom bool
+			for _, id := range resp.GetSslProfileIds() {
+				if id == "gnxi" {
+					foundGnxi = true
+				}
+				if id == "custom-test-list" {
+					foundCustom = true
+				}
+			}
+			if !foundGnxi {
+				t.Error("Profile list did not contain default 'gnxi'")
+			}
+			if !foundCustom {
+				t.Error("Profile list did not contain added 'custom-test-list'")
+			}
+		},
+	},
+	{
+		desc: "RotateCertificateCustomProfileDoesNotSwapGnxi",
+		f: func(ctx context.Context, t *testing.T, sc certz.CertzClient, s *Server) {
+			profileID := "syslog"
+			_, err := sc.AddProfile(ctx, &certz.AddProfileRequest{SslProfileId: profileID}, grpc.EmptyCallOption{})
+			if err != nil {
+				t.Fatalf("Failed to add syslog profile: %v", err)
+			}
+			defer sc.DeleteProfile(ctx, &certz.DeleteProfileRequest{SslProfileId: profileID}, grpc.EmptyCallOption{})
+
+			gnxiCertBefore, err := os.Readlink(s.config.SrvCertLnk)
+			if err != nil {
+				t.Fatalf("Failed to read gnxi cert link: %v", err)
+			}
+			gnxiKeyBefore, err := os.Readlink(s.config.SrvKeyLnk)
+			if err != nil {
+				t.Fatalf("Failed to read gnxi key link: %v", err)
+			}
+
+			stream, err := sc.Rotate(ctx, grpc.EmptyCallOption{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ver := generateVersion()
+			certPem, keyPem := newTestLeaf(t)
+			err = stream.Send(&certz.RotateCertificateRequest{
+				RotateRequest: &certz.RotateCertificateRequest_Certificates{
+					Certificates: &certz.UploadRequest{
+						Entities: []*certz.Entity{
+							{
+								Version:   ver,
+								CreatedOn: 123,
+								Entity: &certz.Entity_CertificateChain{
+									CertificateChain: &certz.CertificateChain{
+										Certificate: &certz.Certificate{
+											Type:        certz.CertificateType_CERTIFICATE_TYPE_X509,
+											Encoding:    certz.CertificateEncoding_CERTIFICATE_ENCODING_PEM,
+											Certificate: certPem,
+											PrivateKey:  keyPem,
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				SslProfileId: profileID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = stream.Recv(); err != nil {
+				t.Fatal(err)
+			}
+			if err = stream.Send(&certz.RotateCertificateRequest{
+				RotateRequest: &certz.RotateCertificateRequest_FinalizeRotation{},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			stream.CloseSend()
+			if _, err = stream.Recv(); err != io.EOF {
+				t.Fatalf("Expected EOF after finalize, got: %v", err)
+			}
+
+			gnxiCertAfter, err := os.Readlink(s.config.SrvCertLnk)
+			if err != nil {
+				t.Fatalf("Failed to read gnxi cert link after rotate: %v", err)
+			}
+			gnxiKeyAfter, err := os.Readlink(s.config.SrvKeyLnk)
+			if err != nil {
+				t.Fatalf("Failed to read gnxi key link after rotate: %v", err)
+			}
+			if gnxiCertAfter != gnxiCertBefore {
+				t.Errorf("Rotate(syslog) changed gnxi SrvCertLnk from %s to %s", gnxiCertBefore, gnxiCertAfter)
+			}
+			if gnxiKeyAfter != gnxiKeyBefore {
+				t.Errorf("Rotate(syslog) changed gnxi SrvKeyLnk from %s to %s", gnxiKeyBefore, gnxiKeyAfter)
+			}
+
+			baseDir := filepath.Join(filepath.Dir(s.config.SrvCertLnk), certzProfilesDir, profileID)
+			certLnk := filepath.Join(baseDir, "cert")
+			keyLnk := filepath.Join(baseDir, "key")
+			if _, err := os.Lstat(certLnk); os.IsNotExist(err) {
+				t.Errorf("syslog cert link %s does not exist", certLnk)
+			}
+			if _, err := os.Lstat(keyLnk); os.IsNotExist(err) {
+				t.Errorf("syslog key link %s does not exist", keyLnk)
+			}
+			target, err := os.Readlink(certLnk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(target, profileID) || !strings.Contains(target, ver) {
+				t.Errorf("syslog cert link target %s is not for profile %s version %s", target, profileID, ver)
 			}
 		},
 	},
@@ -1469,7 +1656,8 @@ var gnsiCertzTestCases = []struct {
 			profileID := "gnxi"
 
 			// 1. Setup profile with a generated key to cover the "Using generated key" branch
-			fakeGeneratedKey := []byte("fake-generated-private-key")
+			ca := newTestCA(t, "ca")
+			leafPem, fakeGeneratedKey := ca.issue(t, "leaf")
 			certzMu.Lock()
 			if _, ok := cs.profiles[profileID]; !ok {
 				cs.profiles[profileID] = &profile{ID: profileID}
@@ -1483,14 +1671,14 @@ var gnsiCertzTestCases = []struct {
 				Certificate: &certz.Certificate{
 					Type:        certz.CertificateType_CERTIFICATE_TYPE_X509,
 					Encoding:    certz.CertificateEncoding_CERTIFICATE_ENCODING_PEM,
-					Certificate: []byte("child-cert-data"),
+					Certificate: leafPem,
 					PrivateKey:  nil, // This triggers the generatedKey logic
 				},
 				Parent: &certz.CertificateChain{
 					Certificate: &certz.Certificate{
 						Type:        certz.CertificateType_CERTIFICATE_TYPE_X509,
 						Encoding:    certz.CertificateEncoding_CERTIFICATE_ENCODING_PEM,
-						Certificate: []byte("parent-cert-data"),
+						Certificate: ca.certPEM,
 					},
 				},
 			}
@@ -1507,7 +1695,7 @@ var gnsiCertzTestCases = []struct {
 
 			// Verify Cert Chain Concatenation (Child + Parent)
 			// The code appends a newline after each cert
-			expectedCert := "child-cert-data\nparent-cert-data\n"
+			expectedCert := string(leafPem) + "\n" + string(ca.certPEM) + "\n"
 			if string(cert) != expectedCert {
 				t.Errorf("Cert chain concatenation failed. Expected %q, got %q", expectedCert, string(cert))
 			}
@@ -1536,7 +1724,203 @@ var gnsiCertzTestCases = []struct {
 	},
 }
 
+func TestReadCertChainRawFields(t *testing.T) {
+	cs := &GNSICertzServer{profiles: map[string]*profile{defaultProfile: {ID: defaultProfile}}}
+	pemCert := func(c *certz.Certificate) *certz.Certificate {
+		c.Type = certz.CertificateType_CERTIFICATE_TYPE_X509
+		c.Encoding = certz.CertificateEncoding_CERTIFICATE_ENCODING_PEM
+		return c
+	}
+	ca := newTestCA(t, "ca")
+	leaf, leafKey := ca.issue(t, "leaf")
+	chain := &certz.CertificateChain{
+		Certificate: pemCert(&certz.Certificate{
+			CertificateType: &certz.Certificate_RawCertificate{RawCertificate: leaf},
+			PrivateKeyType:  &certz.Certificate_RawPrivateKey{RawPrivateKey: leafKey},
+		}),
+		Parent: &certz.CertificateChain{
+			Certificate: pemCert(&certz.Certificate{Certificate: ca.certPEM}),
+		},
+	}
+	cert, key, err := cs.readCertChain(defaultProfile, chain)
+	if err != nil {
+		t.Fatalf("readCertChain: %v", err)
+	}
+	if string(cert) != string(leaf)+"\n"+string(ca.certPEM)+"\n" || string(key) != string(leafKey) {
+		t.Fatalf("got cert %q key %q", cert, key)
+	}
+
+	legacy := pemCert(&certz.Certificate{Certificate: []byte("old"), PrivateKey: []byte("old-key")})
+	if string(certPEM(legacy)) != "old" || string(keyPEM(legacy)) != "old-key" {
+		t.Fatalf("deprecated fields not read: %q %q", certPEM(legacy), keyPEM(legacy))
+	}
+	if certPEM(pemCert(&certz.Certificate{})) != nil {
+		t.Fatal("empty certificate should have no PEM")
+	}
+	emptyRaw := pemCert(&certz.Certificate{
+		Certificate:     []byte("old"),
+		CertificateType: &certz.Certificate_RawCertificate{RawCertificate: []byte{}},
+		PrivateKey:      []byte("old-key"),
+		PrivateKeyType:  &certz.Certificate_RawPrivateKey{RawPrivateKey: []byte{}},
+	})
+	if string(certPEM(emptyRaw)) != "old" || string(keyPEM(emptyRaw)) != "old-key" {
+		t.Fatalf("empty raw fields should fall back: %q %q", certPEM(emptyRaw), keyPEM(emptyRaw))
+	}
+}
+
+// TestReadCertChainRejectsBadChain checks that an upload the gNMI listener
+// could not serve is rejected before it is activated.
+func TestReadCertChainRejectsBadChain(t *testing.T) {
+	ca := newTestCA(t, "ca")
+	otherCA := newTestCA(t, "other-ca")
+	leaf, leafKey := ca.issue(t, "leaf")
+	_, otherKey := ca.issue(t, "other-leaf")
+	chain := func(leaf, key []byte, parents ...[]byte) *certz.CertificateChain {
+		pemCert := func(cert []byte) *certz.Certificate {
+			return &certz.Certificate{
+				Type:            certz.CertificateType_CERTIFICATE_TYPE_X509,
+				Encoding:        certz.CertificateEncoding_CERTIFICATE_ENCODING_PEM,
+				CertificateType: &certz.Certificate_RawCertificate{RawCertificate: cert},
+			}
+		}
+		c := &certz.CertificateChain{Certificate: pemCert(leaf)}
+		c.Certificate.PrivateKeyType = &certz.Certificate_RawPrivateKey{RawPrivateKey: key}
+		tail := c
+		for _, p := range parents {
+			tail.Parent = &certz.CertificateChain{Certificate: pemCert(p)}
+			tail = tail.Parent
+		}
+		return c
+	}
+
+	for _, tc := range []struct {
+		desc  string
+		chain *certz.CertificateChain
+		want  string
+	}{
+		{"key of another certificate", chain(leaf, otherKey, ca.certPEM), "invalid certificate or private key"},
+		{"key that is not PEM", chain(leaf, []byte("key"), ca.certPEM), "invalid certificate or private key"},
+		{"parent that did not sign the leaf", chain(leaf, leafKey, otherCA.certPEM), "is not signed by its parent"},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			cs := &GNSICertzServer{profiles: map[string]*profile{defaultProfile: {ID: defaultProfile}}}
+			_, _, err := cs.readCertChain(defaultProfile, tc.chain)
+			if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("readCertChain error = %v, want InvalidArgument with %q", err, tc.want)
+			}
+		})
+	}
+
+	cs := &GNSICertzServer{profiles: map[string]*profile{defaultProfile: {ID: defaultProfile}}}
+	if _, _, err := cs.readCertChain(defaultProfile, chain(leaf, leafKey, ca.certPEM)); err != nil {
+		t.Fatalf("readCertChain of a valid chain: %v", err)
+	}
+}
+
+// testCA is a CA that issues test certificates.
+type testCA struct {
+	cert    *x509.Certificate
+	key     *ecdsa.PrivateKey
+	certPEM []byte
+}
+
+func newTestKey(t *testing.T) (*ecdsa.PrivateKey, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+// newTestCert creates a certificate for key signed by parent and parentKey,
+// or a self-signed one if parent is nil.
+func newTestCert(t *testing.T, cn string, isCA bool, key *ecdsa.PrivateKey, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, []byte) {
+	t.Helper()
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		BasicConstraintsValid: true,
+		IsCA:                  isCA,
+	}
+	if isCA {
+		tmpl.KeyUsage = x509.KeyUsageCertSign
+	}
+	if parent == nil {
+		parent, parentKey = tmpl, key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, parentKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func newTestCA(t *testing.T, cn string) *testCA {
+	t.Helper()
+	key, _ := newTestKey(t)
+	cert, certPEM := newTestCert(t, cn, true, key, nil, nil)
+	return &testCA{cert: cert, key: key, certPEM: certPEM}
+}
+
+// issue returns a certificate signed by the CA and its private key, in PEM.
+func (ca *testCA) issue(t *testing.T, cn string) ([]byte, []byte) {
+	t.Helper()
+	key, keyPEM := newTestKey(t)
+	_, certPEM := newTestCert(t, cn, false, key, ca.cert, ca.key)
+	return certPEM, keyPEM
+}
+
+// newTestLeaf returns a self-signed certificate and its private key, in PEM.
+func newTestLeaf(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	key, keyPEM := newTestKey(t)
+	_, certPEM := newTestCert(t, "leaf", false, key, nil, nil)
+	return certPEM, keyPEM
+}
+
+func TestGetLinkPathsIsolatesCustomProfiles(t *testing.T) {
+	cfg := &Config{
+		SrvCertLnk:    "/keys/server_cert.lnk",
+		SrvKeyLnk:     "/keys/server_key.lnk",
+		CaCertLnk:     "/keys/ca_cert.lnk",
+		CertCRLConfig: "/keys/crls",
+	}
+	gnxi := getLinkPaths(cfg, defaultProfile)
+	if gnxi.Cert != cfg.SrvCertLnk || gnxi.Key != cfg.SrvKeyLnk || gnxi.CA != cfg.CaCertLnk {
+		t.Fatalf("gnxi paths should be the telemetry listener links, got %+v", gnxi)
+	}
+	syslog := getLinkPaths(cfg, "syslog")
+	if syslog.Cert == cfg.SrvCertLnk || syslog.Key == cfg.SrvKeyLnk || syslog.CA == cfg.CaCertLnk {
+		t.Fatalf("syslog paths must not reuse gnxi listener links: %+v", syslog)
+	}
+	wantPrefix := filepath.Join("/keys", certzProfilesDir, "syslog")
+	if syslog.Cert != filepath.Join(wantPrefix, "cert") || syslog.Key != filepath.Join(wantPrefix, "key") || syslog.CA != filepath.Join(wantPrefix, "ca") {
+		t.Fatalf("syslog paths = %+v, want under %s", syslog, wantPrefix)
+	}
+}
+
 func TestGnsiCertzServer(t *testing.T) {
+	origDbus := ssc.NewDbusClientProvider
+	ssc.NewDbusClientProvider = func() (ssc.Service, error) {
+		return &ssc.FakeClient{}, nil
+	}
+	defer func() { ssc.NewDbusClientProvider = origDbus }()
+
 	if err := os.MkdirAll(filepath.Join(crlConfigTestPath, "crl"), 0777); err != nil {
 		t.Fatalf("Failed Creating CRL Default dir: %v", err)
 	}
@@ -1570,6 +1954,7 @@ func TestGnsiCertzServer(t *testing.T) {
 		if err := cleanupCRLfiles(); err != nil {
 			t.Errorf("Failed to cleanup crl files: %v", err)
 		}
+		_ = os.RemoveAll(filepath.Join(filepath.Dir(s.config.SrvCertLnk), certzProfilesDir))
 	}()
 
 	if err := resetSrvCertKeyToV1(s.config); err != nil {
@@ -1663,7 +2048,7 @@ func resetSrvCertKeyToV1(cfg *Config) error {
 		fmt.Errorf("Printing resetGRPC error: %s", err)
 		return err
 	}
-	return atomicSetSrvCertKeyPair(cfg, SCertV1, SKeyV1)
+	return atomicSetSrvCertKeyPair(cfg, defaultProfile, SCertV1, SKeyV1)
 }
 
 func generateVersion() string {
@@ -1694,5 +2079,35 @@ func isLinkCorrect(t *testing.T, lnk, kind, id, ver string) {
 	err := fmt.Errorf("link '%s' does not point to '%s_%s_*_%s.pem'. It points to '%s'", lnk, id, ver, kind, f.Name())
 	if !p.MatchString(f.Name()) {
 		t.Fatal(err)
+	}
+}
+
+// TestGenerateCsrSubject checks that the CSR subject only has the fields the
+// request sets.
+func TestGenerateCsrSubject(t *testing.T) {
+	srv := &GNSICertzServer{profiles: map[string]*profile{"gnxi": {ID: "gnxi"}}}
+	resp, err := srv.doGenerateCsr("gnxi", &certz.GenerateCSRRequest{
+		Params: &certz.CSRParams{
+			CsrSuite:     certz.CSRSuite_CSRSUITE_X509_KEY_TYPE_ECDSA_PRIME256V1_SIGNATURE_ALGORITHM_SHA_2_256,
+			CommonName:   "switch.example.com",
+			Organization: "Example",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(resp.GetCertificateSigningRequest().GetCertificateSigningRequest())
+	if block == nil {
+		t.Fatal("CSR is not PEM")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := csr.Subject.String(), "CN=switch.example.com,O=Example"; got != want {
+		t.Errorf("CSR subject = %q, want %q", got, want)
+	}
+	if srv.profiles["gnxi"].generatedKey == nil {
+		t.Error("generated key was not kept")
 	}
 }
