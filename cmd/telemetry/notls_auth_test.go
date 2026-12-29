@@ -390,3 +390,30 @@ func TestNoTLSFileRPCAuthentication(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigDBPathzFlag(t *testing.T) {
+	base := []string{"-server_crt", "s.crt", "-server_key", "s.key", "-ca_crt", "ca.pem", "-config_db_pathz"}
+	_, cfg, err := setupAuthenticationTest(t, base...)
+	if err != nil || !cfg.ConfigDBPathz {
+		t.Fatalf("valid TLS-only configuration: ConfigDBPathz=%v, err=%v", cfg != nil && cfg.ConfigDBPathz, err)
+	}
+	_, cfg, err = setupAuthenticationTest(t, base[:len(base)-1]...)
+	if err != nil || cfg.ConfigDBPathz {
+		t.Fatalf("ConfigDBPathz must default to disabled: %v", err)
+	}
+	for name, extra := range map[string][]string{
+		"insecure":             {"-insecure"},
+		"no TLS":               {"-noTLS"},
+		"optional client cert": {"-allow_no_client_auth"},
+		"unix socket":          {"-unix_socket", "/tmp/gnmi-pathz.sock"},
+		"no TCP port":          {"-port", "0"},
+		"missing CA":           {"-ca_crt", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			telemetryCfg, cfg, err := setupAuthenticationTest(t, append(append([]string(nil), base...), extra...)...)
+			if err == nil || telemetryCfg != nil || cfg != nil {
+				t.Fatalf("unsafe configuration accepted: %v, %v, %v", telemetryCfg, cfg, err)
+			}
+		})
+	}
+}

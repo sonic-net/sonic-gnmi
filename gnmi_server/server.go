@@ -23,6 +23,7 @@ import (
 	gnsi_pathz_pb "github.com/openconfig/gnsi/pathz"
 	"github.com/sonic-net/sonic-gnmi/common_utils"
 	"github.com/sonic-net/sonic-gnmi/internal/authentication"
+	"github.com/sonic-net/sonic-gnmi/internal/configpathz"
 	"github.com/sonic-net/sonic-gnmi/pkg/bypass"
 	"github.com/sonic-net/sonic-gnmi/pkg/ipdenylist"
 	"github.com/sonic-net/sonic-gnmi/pkg/pathblacklist"
@@ -109,6 +110,7 @@ type Server struct {
 	authzWatcher      *authz.FileWatcherInterceptor
 	gnsiAuthz         *GNSIAuthzServer
 	gnsiPathz         *GNSIPathzServer
+	configPathz       *configpathz.Authorizer
 	ConnectionManager *ConnectionManager
 	// DB Journals
 	configDbJournal *DbJournal
@@ -253,6 +255,7 @@ type Config struct {
 	AuthzPolicyFile          string // Path to JSON file with authz policies.
 	AuthzMetaFile            string // Path to JSON file with authz metadata.
 	PathzPolicy              bool   // Enable gNMI pathz policy.
+	ConfigDBPathz            bool   // Enable path rules from CONFIG_DB.
 	PathzPolicyFile          string // Path to gNMI pathz policy file.
 	PathzMetaFile            string // Path to JSON file with pathz metadata.
 	EnableStreamMultiplexing bool   // Allow multiple Subscribe RPCs on a single TCP connection.
@@ -569,7 +572,7 @@ func NewGNMIHandler(config *Config) (*Server, error) {
 	if config == nil {
 		return nil, errors.New("config not provided")
 	}
-	if config.PathzPolicy || config.AuthzPolicy {
+	if config.PathzPolicy || config.ConfigDBPathz || config.AuthzPolicy {
 		return nil, errors.New("standalone gNMI handler does not support PathzPolicy or AuthzPolicy; use NewServer")
 	}
 	if err := common_utils.ValidateSharedMemoryKey(); err != nil {
@@ -605,12 +608,22 @@ func NewServer(config *Config, tlsOpts []grpc.ServerOption, commonOpts []grpc.Se
 		return nil, fmt.Errorf("invalid shared-memory configuration: %w", err)
 	}
 	tcpEnabled := config.Port > 0 || (config.Port == 0 && config.UnixSocket == "")
+	if config.ConfigDBPathz && (config.PathzPolicy || len(tlsOpts) == 0 || !tcpEnabled || config.UnixSocket != "") {
+		return nil, errors.New("CONFIG_DB Pathz requires a TLS-only TCP listener and must not run with file-based Pathz")
+	}
 	if tcpEnabled && len(tlsOpts) == 0 {
 		if err := ValidateNoTLSConfig(config.BindAddress, config.GnmiVrf); err != nil {
 			return nil, err
 		}
 	}
 	srv := newGNMIHandler(config)
+	if config.ConfigDBPathz {
+		policy, err := newConfigPathz()
+		if err != nil {
+			return nil, fmt.Errorf("configure CONFIG_DB Pathz: %w", err)
+		}
+		srv.configPathz = policy
+	}
 
 	// Set authorization policy.
 	var authzWatcher *authz.FileWatcherInterceptor
@@ -801,6 +814,9 @@ func (srv *Server) ForceStop() {
 	if srv.udsServer != nil {
 		srv.udsServer.Stop()
 	}
+	if srv.configPathz != nil {
+		srv.configPathz.Close()
+	}
 	// Cleanup UDS socket file
 	if srv.udsListener != nil && srv.config != nil && srv.config.UnixSocket != "" {
 		os.Remove(srv.config.UnixSocket)
@@ -814,6 +830,9 @@ func (srv *Server) Stop() {
 	}
 	if srv.udsServer != nil {
 		srv.udsServer.GracefulStop()
+	}
+	if srv.configPathz != nil {
+		srv.configPathz.Close()
 	}
 	// Cleanup UDS socket file
 	if srv.udsListener != nil && srv.config != nil && srv.config.UnixSocket != "" {
@@ -1001,6 +1020,9 @@ func (s *Server) Subscribe(stream gnmipb.GNMI_SubscribeServer) error {
 	*/
 
 	c := NewClient(pr.Addr)
+	if s.configPathz != nil {
+		c.bindPathCheck = s.bindSubscribePathCheck
+	}
 	c.enableStreamMultiplexing = s.config.EnableStreamMultiplexing
 
 	c.setLogLevel(s.config.LogLevel)
@@ -1111,6 +1133,10 @@ func (s *Server) Get(ctx context.Context, req *gnmipb.GetRequest) (*gnmipb.GetRe
 			return nil, status.Error(codes.PermissionDenied, "Unauthorized request. Rejected by pathz policy.")
 		}
 		req.Path = newPaths
+	}
+
+	if _, err := s.checkPathAccess(ctx, req.GetPrefix(), req.GetPath(), gnsi_pathz_pb.Mode_MODE_READ); err != nil {
+		return nil, err
 	}
 
 	if err := s.checkEncodingAndModel(req.GetEncoding(), req.GetUseModels()); err != nil {
@@ -1320,6 +1346,16 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 			return nil, err
 		}
 	}
+	restricted := false
+	if s.configPathz != nil {
+		if restricted, err = s.checkPathAccess(ctx, prefix, paths, gnsi_pathz_pb.Mode_MODE_WRITE); err != nil {
+			return nil, err
+		}
+		// Union replace paths are not checked above.
+		if restricted && len(req.GetUnionReplace()) != 0 {
+			return nil, status.Error(codes.Unimplemented, "Union replace is not supported with path authorization")
+		}
+	}
 	authTarget := "gnmi"
 	if check := IsNativeOrigin(origin); check {
 		if s.config.EnableNativeWrite == false {
@@ -1328,7 +1364,7 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 		}
 
 		bypassTarget := nativeSetTarget(prefix, paths)
-		if bypass.IsRequested(ctx) && strings.EqualFold(bypassTarget, "CONFIG_DB") {
+		if !restricted && bypass.IsRequested(ctx) && strings.EqualFold(bypassTarget, "CONFIG_DB") {
 			// Bypass metadata requests the bypass path.
 			// It does not grant write access.
 			ctx, err = authenticate(s.config, ctx, "gnmi_"+bypassTarget, true)
