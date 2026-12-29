@@ -40,6 +40,9 @@ type Service interface {
 	HealthzAck(req string) (string, error)
 	HealthzCheck(req string) (string, error)
 	HealthzCollect(req string) (string, error)
+	HealthzStartCheck(req string) (string, error)
+	HealthzCheckStatus(id string) (string, error)
+	HealthzCheckAck(id string) (string, error)
 	// Docker services APIs
 	LoadDockerImage(image string) error
 	InstallOS(req string) (string, error)
@@ -374,6 +377,38 @@ func (c *DbusClient) HealthzAck(req string) (string, error) {
 		return "", fmt.Errorf("Invalid result type %v %v", result, reflect.TypeOf(result))
 	}
 	return strResult, nil
+}
+
+func (c *DbusClient) healthzCheckCall(method string, req string) (string, error) {
+	modName := "debug_info"
+	busName := c.busNamePrefix + modName
+	busPath := c.busPathPrefix + modName
+	intName := c.intNamePrefix + modName + "." + method
+
+	result, err := DbusApi(busName, busPath, intName /*timeout=*/, 10, req)
+	if err != nil {
+		return "", err
+	}
+	strResult, ok := result.(string)
+	if !ok {
+		return "", fmt.Errorf("Invalid result type %v %v", result, reflect.TypeOf(result))
+	}
+	return strResult, nil
+}
+
+func (c *DbusClient) HealthzStartCheck(req string) (string, error) {
+	common_utils.IncCounter(common_utils.GNOI_HEALTHZ_CHECK_START)
+	return c.healthzCheckCall("start_check", req)
+}
+
+func (c *DbusClient) HealthzCheckStatus(id string) (string, error) {
+	common_utils.IncCounter(common_utils.GNOI_HEALTHZ_CHECK_STATUS)
+	return c.healthzCheckCall("check_status", id)
+}
+
+func (c *DbusClient) HealthzCheckAck(id string) (string, error) {
+	common_utils.IncCounter(common_utils.GNOI_HEALTHZ_CHECK_ACK)
+	return c.healthzCheckCall("check_ack", id)
 }
 
 func (c *DbusClient) ConsoleSet(cmd string) error {

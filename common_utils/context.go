@@ -68,6 +68,9 @@ const (
 	DBUS_IMAGE_ACTIVATE
 	DBUS_DOCKER_LOAD
 	DBUS_CONFIG_REPLACE
+	GNOI_HEALTHZ_CHECK_START
+	GNOI_HEALTHZ_CHECK_STATUS
+	GNOI_HEALTHZ_CHECK_ACK
 	COUNTER_SIZE
 )
 
@@ -137,6 +140,12 @@ func (c CounterType) String() string {
 		return "DBUS docker load"
 	case DBUS_CONFIG_REPLACE:
 		return "DBUS config replace"
+	case GNOI_HEALTHZ_CHECK_START:
+		return "GNOI Healthz Check Start"
+	case GNOI_HEALTHZ_CHECK_STATUS:
+		return "GNOI Healthz Check Status"
+	case GNOI_HEALTHZ_CHECK_ACK:
+		return "GNOI Healthz Check Ack"
 	default:
 		return ""
 	}

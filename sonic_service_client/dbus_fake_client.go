@@ -8,9 +8,24 @@ import (
 
 // FakeClient is a mock implementation of the Service interface.
 type FakeClient struct {
-	CollectResponse string
-	Command         chan []string
+	CollectResponse     string
+	Command             chan []string
+	StartCheckResponse  string
+	CheckStatusResponse string
+	CheckError          error
 }
+
+const (
+	FakeCheckJobID           = "fake-switch_20260101_000000000000"
+	FakeCheckArtifactID      = "/tmp/dump/fake-switch_20260101_000000000000_techsupport.tar.gz"
+	FakeCheckNPUArtifactID   = "/tmp/dump/fake-switch_20260101_000000000000_npu_techsupport.tar.gz"
+	FakeCheckUdumpArtifactID = "/tmp/dump/fake-switch_20260101_000000000000_udump.tar.gz"
+
+	FakeCheckJob = `{"job": "` + FakeCheckJobID + `", "artifacts": [` +
+		`{"kind": "techsupport", "id": "` + FakeCheckArtifactID + `"}, ` +
+		`{"kind": "npu_techsupport", "id": "` + FakeCheckNPUArtifactID + `"}, ` +
+		`{"kind": "udump", "id": "` + FakeCheckUdumpArtifactID + `"}]}`
+)
 
 func (f *FakeClient) Close() error                         { return nil }
 func (f *FakeClient) ConfigReload(fileName string) error   { return nil }
@@ -71,6 +86,54 @@ func (f *FakeClient) HealthzAck(req string) (string, error) {
 
 func (f *FakeClientWithError) HealthzAck(req string) (string, error) {
 	return "", fmt.Errorf("simulated dbus error")
+}
+
+func (f *FakeClient) HealthzStartCheck(req string) (string, error) {
+	if f.CheckError != nil {
+		return "", f.CheckError
+	}
+	if req == "" {
+		return "", fmt.Errorf("request cannot be empty")
+	}
+	if f.StartCheckResponse != "" {
+		return f.StartCheckResponse, nil
+	}
+	return FakeCheckJob, nil
+}
+
+func (f *FakeClient) HealthzCheckStatus(id string) (string, error) {
+	if f.CheckError != nil {
+		return "", f.CheckError
+	}
+	if id == "" {
+		return "", fmt.Errorf("request cannot be empty")
+	}
+	if f.CheckStatusResponse != "" {
+		return f.CheckStatusResponse, nil
+	}
+	return "READY", nil
+}
+
+func (f *FakeClient) HealthzCheckAck(id string) (string, error) {
+	if f.CheckError != nil {
+		return "", f.CheckError
+	}
+	if id == "" {
+		return "", fmt.Errorf("request cannot be empty")
+	}
+	return "", nil
+}
+
+func (f *FakeClientWithError) HealthzStartCheck(req string) (string, error) {
+	return "", fmt.Errorf("dbus failure")
+}
+
+func (f *FakeClientWithError) HealthzCheckStatus(id string) (string, error) {
+	return "", fmt.Errorf("dbus failure")
+}
+
+func (f *FakeClientWithError) HealthzCheckAck(id string) (string, error) {
+	return "", fmt.Errorf("dbus failure")
 }
 
 func (f *FakeClient) ConsoleCheckpoint(action CredzCheckpointAction) error {
