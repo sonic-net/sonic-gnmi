@@ -144,7 +144,7 @@ go-deps-clean:
 	$(RM) -r vendor
 
 sonic-gnmi: $(GO_DEPS) $(FORMAT_CHECK)
-# advancetls 1.0.0 release need following patch to build by go-1.19
+# Export advancedtls's CRL chain check, which VerifyCertCrl in gnmi_server/clientCertAuth.go calls
 	patch -d vendor -p0 < patches/0002-Fix-advance-tls-build-with-go-119.patch
 # build service first which depends on advancetls
 # add support for fsnotify closewrite event
