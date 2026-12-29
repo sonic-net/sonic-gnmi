@@ -1626,8 +1626,10 @@ func deleteCredentialFiles(cfg *Config) error {
 }
 
 func cleanupCRLfiles() error {
-	if err := os.RemoveAll(filepath.Join(crlConfigTestPath, "crl")); err != nil {
-		return err
+	for _, dir := range []string{"crl", "crl_flush"} {
+		if err := os.RemoveAll(filepath.Join(crlConfigTestPath, dir)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -39,6 +39,9 @@ variables:
   # downloaded, so a go.mod that needs a newer Go fails instead
   - name: GOTOOLCHAIN
     value: local
+  # Keep root-run python from dropping __pycache__ into the workspace
+  - name: PYTHONDONTWRITEBYTECODE
+    value: '1'
 
 
 resources:
@@ -187,6 +190,8 @@ stages:
       displayName: 'Publish pure coverage artifact'
       condition: always()
 
+    - template: .azure/templates/fix-workspace-ownership.yml
+
   # Memory leak testing with address sanitizer
   - job: memleak_tests
     displayName: "Memory-leak tests"
@@ -218,6 +223,8 @@ stages:
         failTaskOnFailedTests: true
         publishRunAttachments: true
         testRunTitle: 'Memory-leak tests'
+
+    - template: .azure/templates/fix-workspace-ownership.yml
 
   # Full integration testing with SONiC dependencies
   - job: integration_tests
@@ -275,6 +282,8 @@ stages:
       artifact: coverage-integration
       displayName: 'Publish integration coverage artifact'
       condition: succeeded()
+
+    - template: .azure/templates/fix-workspace-ownership.yml
 
   # Coverage aggregator. Job key AND displayName must both remain "build" so
   # the diff-coverage GitHub check stays named coverage.sonic-net.sonic-gnmi.build.
