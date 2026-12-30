@@ -109,6 +109,7 @@ type Server struct {
 	authzWatcher      *authz.FileWatcherInterceptor
 	gnsiAuthz         *GNSIAuthzServer
 	gnsiPathz         *GNSIPathzServer
+	configPathz       *configPathz
 	ConnectionManager *ConnectionManager
 	// DB Journals
 	configDbJournal *DbJournal
@@ -253,6 +254,7 @@ type Config struct {
 	AuthzPolicyFile          string // Path to JSON file with authz policies.
 	AuthzMetaFile            string // Path to JSON file with authz metadata.
 	PathzPolicy              bool   // Enable gNMI pathz policy.
+	ConfigDBPathz            bool   // Enable the lab CONFIG_DB path policy source.
 	PathzPolicyFile          string // Path to gNMI pathz policy file.
 	PathzMetaFile            string // Path to JSON file with pathz metadata.
 	EnableStreamMultiplexing bool   // Allow multiple Subscribe RPCs on a single TCP connection.
@@ -569,7 +571,7 @@ func NewGNMIHandler(config *Config) (*Server, error) {
 	if config == nil {
 		return nil, errors.New("config not provided")
 	}
-	if config.PathzPolicy || config.AuthzPolicy {
+	if config.PathzPolicy || config.ConfigDBPathz || config.AuthzPolicy {
 		return nil, errors.New("standalone gNMI handler does not support PathzPolicy or AuthzPolicy; use NewServer")
 	}
 	if err := common_utils.ValidateSharedMemoryKey(); err != nil {
@@ -605,12 +607,22 @@ func NewServer(config *Config, tlsOpts []grpc.ServerOption, commonOpts []grpc.Se
 		return nil, fmt.Errorf("invalid shared-memory configuration: %w", err)
 	}
 	tcpEnabled := config.Port > 0 || (config.Port == 0 && config.UnixSocket == "")
+	if config.ConfigDBPathz && (config.PathzPolicy || len(tlsOpts) == 0 || !tcpEnabled || config.UnixSocket != "") {
+		return nil, errors.New("CONFIG_DB Pathz requires a TLS-only TCP listener and must not run with file-based Pathz")
+	}
 	if tcpEnabled && len(tlsOpts) == 0 {
 		if err := ValidateNoTLSConfig(config.BindAddress, config.GnmiVrf); err != nil {
 			return nil, err
 		}
 	}
 	srv := newGNMIHandler(config)
+	if config.ConfigDBPathz {
+		policy, err := newConfigPathz()
+		if err != nil {
+			return nil, fmt.Errorf("configure CONFIG_DB Pathz: %w", err)
+		}
+		srv.configPathz = policy
+	}
 
 	// Set authorization policy.
 	var authzWatcher *authz.FileWatcherInterceptor
@@ -801,6 +813,9 @@ func (srv *Server) ForceStop() {
 	if srv.udsServer != nil {
 		srv.udsServer.Stop()
 	}
+	if srv.configPathz != nil {
+		srv.configPathz.client.Close()
+	}
 	// Cleanup UDS socket file
 	if srv.udsListener != nil && srv.config != nil && srv.config.UnixSocket != "" {
 		os.Remove(srv.config.UnixSocket)
@@ -814,6 +829,9 @@ func (srv *Server) Stop() {
 	}
 	if srv.udsServer != nil {
 		srv.udsServer.GracefulStop()
+	}
+	if srv.configPathz != nil {
+		srv.configPathz.client.Close()
 	}
 	// Cleanup UDS socket file
 	if srv.udsListener != nil && srv.config != nil && srv.config.UnixSocket != "" {
@@ -1001,6 +1019,9 @@ func (s *Server) Subscribe(stream gnmipb.GNMI_SubscribeServer) error {
 	*/
 
 	c := NewClient(pr.Addr)
+	if s.config.PathzPolicy || s.configPathz != nil {
+		c.checkPathAccess = s.checkPathAccess
+	}
 	c.enableStreamMultiplexing = s.config.EnableStreamMultiplexing
 
 	c.setLogLevel(s.config.LogLevel)
@@ -1095,22 +1116,8 @@ func (s *Server) Get(ctx context.Context, req *gnmipb.GetRequest) (*gnmipb.GetRe
 		common_utils.IncCounter(common_utils.GNMI_GET_FAIL)
 		return nil, status.Errorf(codes.Unimplemented, "unsupported request type: %s", gnmipb.GetRequest_DataType_name[int32(req.GetType())])
 	}
-	// gNMI path based authorization
-	if s.config.PathzPolicy && len(req.GetPath()) != 0 {
-		newPaths := []*gnmipb.Path{}
-		user, err := getUsername(ctx)
-		if err != nil {
-			log.V(1).Infof("GetRequest User not found: %s", err.Error())
-			return nil, err
-		}
-		for _, path := range req.GetPath() {
-			// Only process the authorized paths in the request.
-			s.gnsiPathz.pathzProcessor.AuthorizeWithPrefix(user, req.GetPrefix(), path, gnsi_pathz_pb.Mode_MODE_READ)
-		}
-		if len(newPaths) == 0 {
-			return nil, status.Error(codes.PermissionDenied, "Unauthorized request. Rejected by pathz policy.")
-		}
-		req.Path = newPaths
+	if err := s.checkPathAccess(ctx, req.GetPrefix(), req.GetPath(), gnsi_pathz_pb.Mode_MODE_READ); err != nil {
+		return nil, err
 	}
 
 	if err := s.checkEncodingAndModel(req.GetEncoding(), req.GetUseModels()); err != nil {
@@ -1273,27 +1280,6 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 			return nil, err
 		}
 	}
-	// gNMI path based authorization
-	if s.config.PathzPolicy {
-		user, err := getUsername(ctx)
-		if err != nil {
-			log.V(1).Infof("SetRequest User not found: %s", err.Error())
-			return nil, err
-		}
-		permitted := true
-		for _, path := range req.GetDelete() {
-			s.gnsiPathz.pathzProcessor.AuthorizeWithPrefix(user, req.GetPrefix(), path, gnsi_pathz_pb.Mode_MODE_WRITE)
-		}
-		for _, update := range req.GetReplace() {
-			s.gnsiPathz.pathzProcessor.AuthorizeWithPrefix(user, req.GetPrefix(), update.GetPath(), gnsi_pathz_pb.Mode_MODE_WRITE)
-		}
-		for _, update := range req.GetUpdate() {
-			s.gnsiPathz.pathzProcessor.AuthorizeWithPrefix(user, req.GetPrefix(), update.GetPath(), gnsi_pathz_pb.Mode_MODE_WRITE)
-		}
-		if !permitted {
-			return nil, status.Error(codes.PermissionDenied, "Unauthorized request. Rejected by pathz policy.")
-		}
-	}
 	var results []*gnmipb.UpdateResult
 
 	/* Fetch the prefix. */
@@ -1307,12 +1293,21 @@ func (s *Server) Set(ctx context.Context, req *gnmipb.SetRequest) (*gnmipb.SetRe
 
 	var dc sdc.Client
 	var err error
-	paths := req.GetDelete()
+	paths := append([]*gnmipb.Path(nil), req.GetDelete()...)
 	for _, path := range req.GetReplace() {
 		paths = append(paths, path.GetPath())
 	}
 	for _, path := range req.GetUpdate() {
 		paths = append(paths, path.GetPath())
+	}
+	if s.config.PathzPolicy || s.configPathz != nil {
+		// Check before any Set dispatch, including native writes.
+		if len(req.GetUnionReplace()) != 0 {
+			return nil, status.Error(codes.Unimplemented, "Union replace is not supported with path authorization")
+		}
+		if err := s.checkPathAccess(ctx, prefix, paths, gnsi_pathz_pb.Mode_MODE_WRITE); err != nil {
+			return nil, err
+		}
 	}
 	if origin == "" {
 		origin, err = ParseOrigin(paths)
