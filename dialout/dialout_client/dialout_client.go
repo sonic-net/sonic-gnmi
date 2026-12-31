@@ -579,7 +579,7 @@ func processTelemetryClientConfig(ctx context.Context, redisDb *redis.Client, ke
 			csub.cancel()
 		}
 
-		if op == "hdel" {
+		if op == "hdel" && ok {
 			destGrpName := csub.destGroupName
 			// Remove this ClientSubscrition from the list of the Destination group users
 			csNames := DestGrp2ClientSubMap[destGrpName]
@@ -593,6 +593,10 @@ func processTelemetryClientConfig(ctx context.Context, redisDb *redis.Client, ke
 			// Delete clientSubscription from name map
 			delete(ClientSubscriptionNameMap, name)
 			log.V(3).Infof("Deleted  Client Subscription %v", name)
+		}
+		// An hdel that leaves fields in the row (e.g. GCU dropping an optional
+		// field) re-applies the remaining fields like hset
+		if op == "hdel" && len(fv) == 0 {
 			return nil
 		} else {
 			// TODO: start one subscription publish routine for this request

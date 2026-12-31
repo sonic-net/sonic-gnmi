@@ -642,3 +642,129 @@ func TestMatchRowPrefix(t *testing.T) {
 		}
 	}
 }
+
+// processConfig calls processTelemetryClientConfig the way DialOutRun does for a
+// keyspace event (del and hdel are both passed as "hdel") and turns a panic into
+// a test failure.
+func processConfig(t *testing.T, rclient *redis.Client, key string, op string) error {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("processTelemetryClientConfig(%q, %q) panicked: %v", key, op, r)
+		}
+	}()
+	return processTelemetryClientConfig(context.Background(), rclient, key, op)
+}
+
+func subscriptionState(name string, destGrpName string) (*clientSubscription, []string) {
+	configMu.Lock()
+	defer configMu.Unlock()
+	return ClientSubscriptionNameMap[name], DestGrp2ClientSubMap[destGrpName]
+}
+
+func TestSubscriptionDeleteWithoutInstance(t *testing.T) {
+	rclient := getConfigDbClient(t)
+	defer rclient.Close()
+	name := "NO_INSTANCE"
+	key := "Subscription|" + name
+	tableKey := "TELEMETRY_CLIENT|" + key
+	// Not configured as a DestinationGroup, so no publish instance is started
+	destGrpName := "NO_INSTANCE_GRP"
+	defer rclient.Del(context.Background(), tableKey)
+
+	tests := []struct {
+		desc   string
+		fields []interface{}
+		ops    []string
+	}{{
+		desc:   "Subscription without dst_group",
+		fields: []interface{}{"path_target", "COUNTERS_DB", "paths", "COUNTERS/Ethernet*", "report_type", "stream"},
+		ops:    []string{"hdel"},
+	}, {
+		desc:   "Subscription rejected for an unknown field",
+		fields: []interface{}{"dst_group", destGrpName, "path_target", "COUNTERS_DB", "foo", "bar"},
+		ops:    []string{"hdel"},
+	}, {
+		// HDEL of the last field is notified as hdel and then del
+		desc:   "Subscription already removed by an earlier event",
+		fields: []interface{}{"dst_group", destGrpName, "path_target", "COUNTERS_DB", "paths", "COUNTERS/Ethernet*"},
+		ops:    []string{"hdel", "hdel"},
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			if err := rclient.HSet(context.Background(), tableKey, tt.fields...).Err(); err != nil {
+				t.Fatalf("HSET %v: %v", tableKey, err)
+			}
+			processConfig(t, rclient, key, "hset")
+			if err := rclient.Del(context.Background(), tableKey).Err(); err != nil {
+				t.Fatalf("DEL %v: %v", tableKey, err)
+			}
+			for _, op := range tt.ops {
+				if err := processConfig(t, rclient, key, op); err != nil {
+					t.Errorf("%v of %v returned %v, want nil", op, key, err)
+				}
+			}
+			cs, users := subscriptionState(name, destGrpName)
+			if cs != nil || len(users) != 0 {
+				t.Errorf("%v still registered after delete: %v, users of %v: %v", name, cs, destGrpName, users)
+			}
+		})
+	}
+}
+
+func TestSubscriptionFieldDelete(t *testing.T) {
+	rclient := getConfigDbClient(t)
+	defer rclient.Close()
+	name := "FIELD_DELETE"
+	key := "Subscription|" + name
+	tableKey := "TELEMETRY_CLIENT|" + key
+	// Not configured as a DestinationGroup, so no publish instance is started
+	destGrpName := "FIELD_DELETE_GRP"
+	defer rclient.Del(context.Background(), tableKey)
+
+	err := rclient.HSet(context.Background(), tableKey, "dst_group", destGrpName, "path_target", "COUNTERS_DB",
+		"paths", "COUNTERS/Ethernet*", "report_type", "stream", "report_interval", "1000").Err()
+	if err != nil {
+		t.Fatalf("HSET %v: %v", tableKey, err)
+	}
+	if err := processConfig(t, rclient, key, "hset"); err != nil {
+		t.Fatalf("hset of %v returned %v, want nil", key, err)
+	}
+
+	// What ConfigDBConnector.set_entry (GCU) does to drop an optional field
+	if err := rclient.HDel(context.Background(), tableKey, "report_interval").Err(); err != nil {
+		t.Fatalf("HDEL %v report_interval: %v", tableKey, err)
+	}
+	if err := processConfig(t, rclient, key, "hdel"); err != nil {
+		t.Fatalf("hdel of %v report_interval returned %v, want nil", key, err)
+	}
+	cs, users := subscriptionState(name, destGrpName)
+	if cs == nil {
+		t.Fatalf("%v unregistered by HDEL of report_interval although its row is still in CONFIG_DB", name)
+	}
+	if cs.interval != 5000*time.Millisecond {
+		t.Errorf("%v report interval %v after HDEL of report_interval, want default 5s", name, cs.interval)
+	}
+	if !reflect.DeepEqual(users, []string{name}) {
+		t.Errorf("users of %v: %v, want [%v]", destGrpName, users, name)
+	}
+
+	if err := rclient.HDel(context.Background(), tableKey, "dst_group").Err(); err != nil {
+		t.Fatalf("HDEL %v dst_group: %v", tableKey, err)
+	}
+	if err := processConfig(t, rclient, key, "hdel"); err != nil {
+		t.Fatalf("hdel of %v dst_group returned %v, want nil", key, err)
+	}
+	cs, users = subscriptionState(name, destGrpName)
+	if cs != nil || len(users) != 0 {
+		t.Errorf("%v still registered without dst_group: %v, users of %v: %v", name, cs, destGrpName, users)
+	}
+
+	if err := rclient.Del(context.Background(), tableKey).Err(); err != nil {
+		t.Fatalf("DEL %v: %v", tableKey, err)
+	}
+	if err := processConfig(t, rclient, key, "hdel"); err != nil {
+		t.Errorf("hdel of %v returned %v, want nil", key, err)
+	}
+}
