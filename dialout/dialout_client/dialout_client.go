@@ -458,8 +458,11 @@ func setupDestGroupClients(ctx context.Context, destGroupName string) {
 		for _, name := range names {
 			// Create a copy of Client subscription, existing one might be closing, don't interfere with it.
 			cs := *ClientSubscriptionNameMap[name]
+			// Give the copy its own context: the copied cancel belongs to the instance closeDestGroupClient stopped.
+			cctx, ccancel := context.WithCancel(ctx)
+			cs.cancel = ccancel
 			log.V(2).Infof("NewInstance with destGroup change for %s to %s", name, destGroupName)
-			cs.NewInstance(ctx)
+			cs.NewInstance(cctx)
 			ClientSubscriptionNameMap[name] = &cs
 		}
 	}

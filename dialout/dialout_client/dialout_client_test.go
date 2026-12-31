@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"io/ioutil"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -640,5 +641,89 @@ func TestMatchRowPrefix(t *testing.T) {
 			t.Errorf("matchRowPrefix(%q, %q) = (%q, %v), want (%q, %v)",
 				tt.key, tt.rowType, name, ok, tt.wantName, tt.wantOk)
 		}
+	}
+}
+
+// TestDialOutDeleteSubscriptionAfterGroupChange deletes a stream Subscription
+// that a DestinationGroup or Global change has restarted, and checks that the
+// collector receives nothing from it afterwards.
+func TestDialOutDeleteSubscriptionAfterGroupChange(t *testing.T) {
+	prepareDb(t)
+	clientCfg = &ClientConfig{
+		RetryInterval:  time.Second,
+		Encoding:       pb.Encoding_JSON_IETF,
+		Unidirectional: true,
+		TLS:            &tls.Config{InsecureSkipVerify: true},
+	}
+	rclient := getConfigDbClient(t)
+	defer rclient.Close()
+	defer func() {
+		configMu.Lock()
+		delete(destGrpNameMap, "DO_DG")
+		delete(DestGrp2ClientSubMap, "DO_DG")
+		configMu.Unlock()
+	}()
+
+	tests := []struct {
+		desc   string
+		change string // row written after the DestinationGroup and Subscription rows
+	}{
+		{"DestinationGroup re-applied", "DestinationGroup|DO_DG"},
+		{"Global changed", "Global"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			var store []*pb.SubscribeResponse
+			s := createServer(t, &sds.Config{})
+			s.SetDataStore(&store)
+			defer s.Stop()
+			_, port, err := net.SplitHostPort(s.Address())
+			if err != nil {
+				t.Fatalf("collector address %v: %v", s.Address(), err)
+			}
+			rows := map[string]string{
+				"DestinationGroup|DO_DG": "dst_addr 127.0.0.1:" + port,
+				"Subscription|DO_SUB":    "path_target COUNTERS_DB dst_group DO_DG report_type stream paths COUNTERS/Ethernet*",
+				"Global":                 "retry_interval 1",
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			// Write the row, then process it as DialOutRun does for its keyspace event.
+			apply := func(key string, op string) {
+				t.Helper()
+				if op == "hdel" {
+					exe_cmd(t, "redis-cli -n 4 del TELEMETRY_CLIENT|"+key)
+				} else {
+					exe_cmd(t, "redis-cli -n 4 hset TELEMETRY_CLIENT|"+key+" "+rows[key])
+				}
+				if err := processTelemetryClientConfig(ctx, rclient, key, op); err != nil {
+					t.Fatalf("processTelemetryClientConfig(%s, %s): %v", key, op, err)
+				}
+			}
+
+			apply("DestinationGroup|DO_DG", "hset")
+			apply("Subscription|DO_SUB", "hset")
+			apply(tt.change, "hset")
+			// Start the collector only now, so the change restarts an instance that is
+			// still connecting. A copy taken while the old instance streams also copies
+			// its WaitGroup count and then blocks in w.Wait(), which hides the restart.
+			go s.Serve()
+			deadline := time.Now().Add(10 * time.Second)
+			for len(store) == 0 && time.Now().Before(deadline) {
+				time.Sleep(100 * time.Millisecond)
+			}
+			if len(store) == 0 {
+				t.Fatal("collector received nothing for Subscription|DO_SUB")
+			}
+
+			apply("Subscription|DO_SUB", "hdel")
+			time.Sleep(500 * time.Millisecond)
+			before := len(store)
+			// Three retry_interval periods: a publisher that is still running reconnects.
+			time.Sleep(3 * time.Second)
+			if got := len(store) - before; got != 0 {
+				t.Errorf("collector received %d messages after Subscription|DO_SUB was deleted, want 0", got)
+			}
+		})
 	}
 }
